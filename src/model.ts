@@ -1,0 +1,181 @@
+import {z} from 'zod'
+import Decimal from 'decimal.js'
+Decimal.set({precision:60,rounding:Decimal.ROUND_HALF_UP})
+export function check(ok:unknown,msg:string):asserts ok {if(!ok) throw Error(msg)}
+export const today=()=>new Date().toLocaleDateString('sv-SE')
+export const month=()=>today().slice(0,7)
+export const usd=(n:number)=>new Decimal(n).div(100).toNumber().toLocaleString('en-US',{style:'currency',currency:'USD'})
+const limit=9999999999999
+const cash=z.int().min(0).max(limit),positive=cash.min(1)
+export function cents(s:string,zero=false){
+ check(/^\d{1,11}(\.\d{1,2})?$/.test(s||'0'),'Enter USD with up to two decimal places.')
+ const n=Number(new Decimal(s||0).mul(100))
+ check((zero||n>0)&&n<=limit,'Enter a positive amount within $99,999,999,999.99.')
+ return n
+}
+const id=z.uuid(),ref=id.or(z.literal('')),date=z.iso.date().refine(s=>s>='1000-01-01'&&s<'9999-01-01'),past=date.refine(s=>s<=today(),'Use expected payments or bill reminders for future dates.'),str=z.string().max(4000),name=str.trim().min(1).max(120)
+const decimal=z.string().regex(/^\d{1,12}(\.\d{1,12})?$/,'Use up to 12 digits on each side of the decimal.').refine(v=>Number(v)>0,'Enter a positive decimal.')
+export const stamp=()=>({id:crypto.randomUUID(),created:new Date().toISOString(),updated:new Date().toISOString()})
+const meta={id,created:z.iso.datetime(),updated:z.iso.datetime()}
+const base={...meta,date:past,notes:str}
+const movement={...base,amount:positive}
+const trade={...base,asset:id,quantity:decimal}
+const entry=z.discriminatedUnion('kind',[
+z.strictObject({...movement,kind:z.literal('Opening')}),
+z.strictObject({...movement,kind:z.literal('Income'),source:name,client:str,project:ref,payment:ref}),
+z.strictObject({...movement,kind:z.literal('Expense'),category:name,account:ref,project:ref,bill:ref,due:date.or(z.literal(''))}),
+z.strictObject({...movement,kind:z.literal('Refund'),original:id,account:ref}),
+z.strictObject({...movement,kind:z.literal('Move'),from:ref,to:ref}),
+z.strictObject({...movement,kind:z.literal('Preset'),receipt:ref,parts:z.array(z.strictObject({account:id,amount:cash}))}),
+z.strictObject({...movement,kind:z.literal('Fund'),goal:id,from:ref}),
+z.strictObject({...movement,kind:z.literal('Release'),goal:id}),
+z.strictObject({...trade,kind:z.literal('Holding'),amount:cash}),
+z.strictObject({...trade,kind:z.enum(['Buy','Sell']),price:decimal,fees:cash,account:id}),
+z.strictObject({...base,kind:z.literal('Skip'),bill:id,due:date})
+])
+export type Entry=z.infer<typeof entry>
+export const designs=['Glass jar','Classic piggy bank','Ceramic pig','Metal cashbox','Personal safe','Vault']
+const schema=z.strictObject({
+ version:z.literal(1),demo:z.boolean(),name:str,setup:z.boolean(),theme:z.enum(['system','light','dark']),motion:z.boolean(),month:z.string().regex(/^[1-9]\d{3}-(0[1-9]|1[012])$/),
+ selected:ref,design:z.int().min(0).max(5),thresholds:z.array(cash).length(6),unlocked:z.array(z.boolean()).length(6),
+ accounts:z.array(z.strictObject({...meta,name,rate:z.int().min(0).max(10000),saving:z.boolean(),archived:z.boolean()})),
+ goals:z.array(z.strictObject({...meta,name,target:positive,date:date.or(z.literal('')),color:z.string().regex(/^#[a-f\d]{6}$/i),account:id})),
+ projects:z.array(z.strictObject({...meta,name,client:str,hours:z.number().min(0).max(1e7),notes:str})),
+ payments:z.array(z.strictObject({...meta,name,project:ref,amount:positive,date:date.or(z.literal('')),notes:str,canceled:z.boolean()})),
+ bills:z.array(z.strictObject({...meta,name,category:name,amount:positive,frequency:z.enum(['weekly','monthly','yearly']),date,paused:z.boolean()})),
+ assets:z.array(z.strictObject({...meta,name,symbol:z.string().regex(/^[A-Z][A-Z0-9.-]{0,14}$/),notes:str,price:decimal.or(z.literal('')),asOf:past.or(z.literal(''))})),
+ entries:z.array(entry)
+})
+export type State=z.infer<typeof schema>
+export type Bill=State['bills'][number]
+export const blank=():State=>({version:1,name:'',setup:false,demo:false,theme:'system',motion:true,month:month(),selected:'',design:0,thresholds:[0,10000,50000,100000,500000,1000000],unlocked:[true,false,false,false,false,false],
+accounts:['Car and transportation','General savings','Rose Ridge','Website and AI business','Personal spending'].map((name,i)=>({...stamp(),name,rate:[3000,2000,2500,1500,1000][i],saving:i===1,archived:false})),goals:[],projects:[],payments:[],bills:[],assets:[],entries:[]})
+export function split(s:State,n:number){
+ const items=s.accounts.filter(a=>!a.archived).map(a=>({account:a.id,amount:Math.floor(n/10000)*a.rate+Math.floor(n%10000*a.rate/10000),rem:n%10000*a.rate%10000}))
+ const rest=n-items.reduce((v,x)=>v+x.amount,0)
+ items.slice().sort((a,b)=>b.rem-a.rem).slice(0,rest).forEach(a=>a.amount++)
+ return items.map(({account,amount})=>({account,amount}))
+}
+export function advance(b:Bill,d:string){
+ const x=new Date(d+'T12:00:00')
+ if(b.frequency==='weekly')x.setDate(x.getDate()+7)
+ else{
+ x.setDate(1);x.setMonth(x.getMonth()+(b.frequency==='monthly'?1:12))
+ x.setDate(Math.min(+b.date.slice(-2),new Date(x.getFullYear(),x.getMonth()+1,0).getDate()))
+ }
+ return x.toLocaleDateString('sv-SE')
+}
+export const find=<T extends {id:string}>(items:T[],key:string)=>{const a=items.find(x=>x.id===key);check(a,'Missing linked record. Remove or reassign related records first.');return a}
+export const accountName=(s:State,k:string)=>k?find(s.accounts,k).name:'Unallocated'
+export function amount(e:Entry){
+ if('amount'in e)return e.amount
+ if(e.kind==='Skip')return 0
+ const gross=new Decimal(e.quantity).mul(e.price).mul(100).round()
+ return positive.parse(gross.plus(e.kind==='Buy'?e.fees:-e.fees).toNumber())
+}
+export const manualPrice=(a:State['assets'][number])=>a.price?new Decimal(a.price):null
+export const position=()=>({qty:new Decimal(0),basis:new Decimal(0),realized:new Decimal(0),value:null as number|null})
+export const stats=()=>({income:0,expenses:0,returned:0,reversed:0,net:0,buys:0,sales:0})
+export const original=(s:State,e:Entry)=>e.kind==='Refund'?find(s.entries,e.original):e
+export function report(s:State,entries:Entry[]){
+ const r=stats()
+ for(const e of entries){
+ const key=e.kind==='Income'?'income':e.kind==='Expense'?'expenses':e.kind==='Refund'?original(s,e).kind==='Income'?'reversed':'returned':e.kind==='Buy'?'buys':e.kind==='Sell'?'sales':null
+ if(key)r[key]+=amount(e)
+ }
+ r.net=r.income+r.returned-r.expenses-r.reversed
+ return r
+}
+export function evaluate(data:unknown){
+ const parsed=schema.safeParse(data)
+ if(!parsed.success){const issue=parsed.error.issues[0];throw Error(issue.path.join(' → ')+' · '+issue.message)}
+ const s=parsed.data
+ const ids=new Set<string>()
+ function unique(k:string){check(!ids.has(k),'Duplicate ID, symbol, allocation or bill occurrence.');ids.add(k)}
+ for(const list of [s.entries,s.accounts,s.goals,s.bills,s.projects,s.assets,s.payments])for(const a of list)unique(a.id)
+ check(s.thresholds.every((v,i)=>i?v>s.thresholds[i-1]:v===0)&&s.unlocked[0]&&s.unlocked[s.design],'Keep the jar at $0 and increase each milestone in order.')
+ check(s.accounts.reduce((n,a)=>n+a.rate,0)===10000,'Active percentages must total 100%.')
+ if(s.selected)find(s.goals,s.selected)
+ const balances:Record<string,number>={'':0},free={...balances},funded:Record<string,number>={},left:Record<string,number>={},refunded:Record<string,number>={},holdings:Record<string,ReturnType<typeof position>>={}
+ const allocated=new Set<string>(),occurrences=new Set<string>()
+ for(const a of s.accounts){check(!a.archived||!a.rate,'Archived percentages must be zero.');balances[a.id]=0}
+ for(const g of s.goals){const a=find(s.accounts,g.account);check(a.saving&&!a.archived,'Keep goal envelopes active and marked as savings.');funded[g.id]=0}
+ for(const p of s.payments){if(p.project)find(s.projects,p.project);left[p.id]=p.amount}
+ for(const a of s.assets){unique(a.symbol);check(!!a.price===!!a.asOf,'Provide both price and as-of date, or leave both empty.');holdings[a.id]=position()}
+ let volume=0
+ const add=(k:string,n:number)=>{check(Object.hasOwn(balances,k),'Unknown envelope.');balances[k]+=n}
+ for(const e of s.entries.slice().sort((a,b)=>a.date.localeCompare(b.date))){
+ const n=amount(e);volume+=n;check(volume<=limit,'Ledger volume exceeds the supported limit.')
+ if('project'in e&&e.project)find(s.projects,e.project)
+ if('bill'in e){
+ check(!!e.bill===!!e.due,'Incomplete occurrence.')
+ if(e.bill){find(s.bills,e.bill);const key=e.bill+e.due;unique(key);occurrences.add(key)}
+ }
+ switch(e.kind){
+ case 'Opening':add('',n);break
+ case 'Income':
+ if(e.payment){const p=find(s.payments,e.payment);check(p.project===e.project,'Keep the receipt and payment on the same project.');left[p.id]-=n;check(left[p.id]>=0,'Overpayment of '+usd(-left[p.id])+'. Edit expected amount first.')}
+ add('',n);break
+ case 'Expense':add(e.account,-n);break
+ case 'Refund':{
+ const o=find(s.entries,e.original)
+ check(o.kind==='Expense'||o.kind==='Income','Invalid refund link.')
+ check(e.date>=o.date,'Refund cannot precede the original.')
+ refunded[o.id]=(refunded[o.id]||0)+n
+ check(refunded[o.id]<=o.amount,'Refund exceeds original by '+usd(refunded[o.id]-o.amount))
+ add(e.account,o.kind==='Income'?-n:n);break}
+ case 'Move':check(e.from!==e.to,'Select two different locations.');add(e.from,-n);add(e.to,n);break
+ case 'Preset':
+ if(e.receipt){const o=find(s.entries,e.receipt);check(o.kind==='Income'&&n<=o.amount&&!allocated.has(o.id),'Receipt already allocated or too small.');allocated.add(o.id)}
+ check(e.parts.reduce((v,p)=>v+p.amount,0)===n,'Allocation mismatch.')
+ add('',-n);for(const p of e.parts){unique(e.id+p.account);add(p.account,p.amount)}break
+ case 'Fund':add(e.from,-n);add(find(s.goals,e.goal).account,n);funded[e.goal]+=n;break
+ case 'Release':find(s.goals,e.goal);funded[e.goal]-=n;break
+ case 'Buy':case 'Sell':case 'Holding':{
+ const h=holdings[e.asset];check(h,'Missing security.')
+ const q=new Decimal(e.quantity)
+ if(e.kind==='Sell'){
+ check(h.qty.gte(q),'Insufficient shares on '+e.date+'. Short positions are unsupported.')
+ const cost=h.qty.eq(q)?h.basis:h.basis.mul(q).div(h.qty)
+ h.basis=h.basis.minus(cost);h.realized=h.realized.plus(n).minus(cost);h.qty=h.qty.minus(q);add(e.account,n)
+ }else{h.qty=h.qty.plus(q);h.basis=h.basis.plus(n);if(e.kind==='Buy')add(e.account,-n)}
+ break}
+ }
+ }
+ let priced=0
+ for(const a of s.assets){const h=holdings[a.id],p=manualPrice(a);if(p){h.value=cash.parse(p.mul(h.qty).mul(100).round().toNumber());priced+=h.value;check(priced<=limit,'Valuation exceeds supported limits.')}}
+ Object.assign(free,balances)
+ const total=Object.values(balances).reduce((a,b)=>a+b,0)
+ check(total>=0,'Cash short by '+usd(-total)+'. Record missing cash first or reduce the amount. Borrowing and overdrafts are not modeled.')
+ for(const g of s.goals){check(funded[g.id]>=0,g.name+' short by '+usd(-funded[g.id])+'. Add goal funding or reduce withdrawals.');free[g.account]-=funded[g.id]}
+ for(const [k,n] of Object.entries(free)){
+ check(n>=0,accountName(s,k)+' short by '+usd(-n)+'. Add a correction below or adjust the entry.')
+ if(k&&find(s.accounts,k).archived)check(!n,'Move '+usd(n)+' out before archiving.')
+ }
+ const lifetime=report(s,s.entries),earnings=lifetime.income-lifetime.reversed
+ s.thresholds.forEach((v,i)=>{if(earnings>=v)s.unlocked[i]=true})
+ const savings=s.accounts.reduce((n,a)=>n+(a.saving?balances[a.id]:0),0)
+ const expected=s.payments.reduce((n,p)=>n+(p.canceled?0:left[p.id]),0)
+ check(expected<=limit,'Expected total exceeds supported limits.')
+ function due(b:Bill){let d=b.date;while(occurrences.has(b.id+d))d=advance(b,d);return d}
+ return {s,total,savings,balances,free,funded,earnings,holdings,priced,expected,left,allocated,due}
+}
+export function description(s:State,e:Entry):string{
+ switch(e.kind){
+ case 'Income':return e.source
+ case 'Expense':return e.category
+ case 'Refund':return description(s,original(s,e))+' refund'
+ case 'Buy':case 'Sell':case 'Holding':return find(s.assets,e.asset).symbol
+ case 'Move':return accountName(s,e.from)+' → '+accountName(s,e.to)
+ case 'Release':case 'Fund':return find(s.goals,e.goal).name
+ case 'Skip':return find(s.bills,e.bill).name
+ default:return e.kind==='Opening'?'Opening cash':'Budget preset'
+ }
+}
+export function csv(s:State){
+ const rows=[['Date','Type','Description','Amount USD','Envelope','Client','Project','Quantity','Unit price','Fees USD','Notes','ID','Related ID'],...s.entries.map(e=>{
+ const o=original(s,e)
+ return [e.date,e.kind,description(s,e),(amount(e)/100).toFixed(2),'account'in e?accountName(s,e.account):'',o.kind==='Income'?o.client:'','project'in o&&o.project?find(s.projects,o.project).name:'','quantity'in e?e.quantity:'','price'in e?e.price:'','fees'in e?(e.fees/100).toFixed(2):'',e.notes,e.id,e.kind==='Refund'?e.original:e.kind==='Income'?e.payment:'bill'in e?e.bill:'']
+ })]
+ return rows.map(row=>row.map(x=>'"'+(/^([\s\u0000-\u001f]*[=+@-]|[\t\r\n])/.test(x)?"'":'')+x.replaceAll('"','""')+'"').join(',')).join('\r\n')
+}
