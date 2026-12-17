@@ -223,11 +223,12 @@ export function evaluate(data:unknown,pool?:string){
  }
  for(const a of s.assets){unique(a.symbol+':'+(a.exchange??''));check(!!a.price===!!a.asOf,'Provide both price and as-of date, or leave both empty.');holdings[a.id]=position()}
  const changes=new Map<string,number>()
- let volume=0
+ let volume=0,unassignedExpenses=0,unallocatedPlanningDraw=0
  for(const e of s.entries.slice().sort((a,b)=>a.date.localeCompare(b.date))){
  const add=(k:string,n:number)=>{
   check(Object.hasOwn(balances,k),'Unknown envelope.')
   balances[k]+=n
+  if(!k&&(e.kind==='Move'||e.kind==='Preset'||e.kind==='Fund'))unallocatedPlanningDraw-=n
   if(k===pool)changes.set(e.id,(changes.get(e.id)??0)+n)
  }
  const n=amount(e);volume+=n;check(volume<=limit,'Ledger volume exceeds the supported limit.')
@@ -241,7 +242,9 @@ export function evaluate(data:unknown,pool?:string){
  case 'Income':
  if(e.payment){const p=find(s.payments,e.payment);check(p.project===e.project,'Keep the receipt and payment on the same project.');left[p.id]-=n;check(left[p.id]>=0,'Overpayment of '+usd(-left[p.id])+'. Edit expected amount first.')}
  add('',n);break
- case 'Expense':add(e.account,-n);break
+ case 'Expense':
+ if(!e.account)unassignedExpenses+=n
+ add(e.account,-n);break
  case 'Dividend':check(e.gross-e.withholding===n,'Dividend net must equal gross minus withholding.');add(e.account,n);break
  case 'Refund':{
  const o=find(s.entries,e.original)
@@ -278,9 +281,13 @@ export function evaluate(data:unknown,pool?:string){
  }
  for(const g of s.goals){if(funded[g.id]<0)throw new FundingShortfall(g.name+' designation in '+accountName(s,g.account)+' short by '+usd(-funded[g.id])+'. Add goal funding or reduce withdrawals.');free[g.account]-=funded[g.id]}
  for(const [k,n] of Object.entries(free)){
- if(n<0)throw new FundingShortfall(accountName(s,k)+' short by '+usd(-n)+'. Resolve funding or adjust the amount.')
+ if(k&&n<0)throw new FundingShortfall(accountName(s,k)+' short by '+usd(-n)+'. Adjust the amount or move undesignated money to this envelope.')
  if(k&&find(s.accounts,k).archived)check(!n,'Move '+usd(n)+' out before archiving.')
  }
+ // Only unassigned expense debits can explain a deficit in Unallocated.
+ const planningShortfall=Math.max(0,-free[''])
+ if(planningShortfall>unassignedExpenses)throw new FundingShortfall(
+  'Unallocated short by '+usd(planningShortfall-unassignedExpenses)+' beyond unassigned expenses. Move money back from an envelope or reduce the amount.')
  const corporate=new Set(s.corporateActions.map(a=>a.asset))
  for(const asset of corporate)check(s.assets.some(a=>a.id===asset),'Corporate action references an unknown instrument.')
  const lifetime=report(s,s.entries),earnings=lifetime.income-lifetime.reversed
@@ -312,11 +319,20 @@ export function evaluate(data:unknown,pool?:string){
  return d
  }
  const included=s.accounts.filter(a=>a.ready&&eligible(a))
- const ready=included.reduce((sum,a)=>sum+free[a.id],0)
+ const ready=planningShortfall?null:included.reduce((sum,a)=>sum+free[a.id],0)
  const designated=Object.values(funded).reduce((sum,n)=>sum+n,0)
  if(!s.achievements.includes('first-allocation')&&s.entries.some(e=>e.kind==='Preset'))s.achievements.push('first-allocation')
  if(!s.achievements.includes('first-goal')&&s.goals.some(g=>funded[g.id]>=g.target))s.achievements.push('first-goal')
- return {dividendGross,dividendWithholding,dividendNet,portfolioBlocked,selectedGoal,changes,included,ready,designated,s,total,savings,balances,free,funded,earnings,holdings,priced,expected,left,allocated,due}
+ const uncoveredDesignations=Math.max(0,designated-total)
+ return {planningShortfall,unallocatedPlanningDraw,uncoveredDesignations,dividendGross,dividendWithholding,dividendNet,portfolioBlocked,selectedGoal,changes,included,ready,designated,s,total,savings,balances,free,funded,earnings,holdings,priced,expected,left,allocated,due}
+}
+export function validatePlanningChange(before:ReturnType<typeof evaluate>,after:ReturnType<typeof evaluate>){
+ if(after.planningShortfall>before.planningShortfall&&after.unallocatedPlanningDraw>before.unallocatedPlanningDraw){
+  throw new FundingShortfall('This allocation would increase the Unallocated shortfall by '+usd(after.planningShortfall-before.planningShortfall)+'. Move money back from an envelope or reduce the allocation.')
+ }
+ if(after.uncoveredDesignations>before.uncoveredDesignations&&after.designated>before.designated){
+  throw new FundingShortfall('After this change, '+usd(after.uncoveredDesignations)+' of goal designations would exceed recorded cash. Reduce the designation or release existing funds explicitly.')
+ }
 }
 export function goalPlan(goal:Pick<State['goals'][number],'target'|'date'>,funded:number,now=today()){
  const remaining=Math.max(0,goal.target-funded)

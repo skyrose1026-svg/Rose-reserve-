@@ -26,7 +26,7 @@ An archived goal retains its designation until explicitly released. Ignore stale
 
 State v5 adds optional subscription metadata to bills and a unique list of completed local Mondays. Existing v4 books start with no completions. Keep occurrence identity as bill UUID plus the original scheduled date. A linked Expense or Skip settles that date once. Future reminder edits leave those entries unchanged. A preferred envelope only preselects the payment form. Clear or change the preference before archiving the envelope.
 
-Weekly activity uses Monday through Sunday. The next seven days include today and the following six dates. Expenses require categories, so use the explicit Uncategorized label for later review. Show outstanding issues independently of completion. Reviews use local calendar dates and the ledger report, with refunds dated when recorded and attributed to the original category. Compare elapsed days for the current month, capped by the previous month's length. No recorded activity means no inferred comparison.
+Weekly activity uses Monday through Sunday. The next seven days include today and the following six dates. Expenses without a category use the explicit Uncategorized label for later review. Show outstanding issues independently of completion. Reviews use local calendar dates and the ledger report, with refunds dated when recorded and attributed to the original category. Compare elapsed days for the current month, capped by the previous month's length. No recorded activity means no inferred comparison.
 
 ## Phase 5
 
@@ -54,3 +54,11 @@ Overview focuses on recorded cash and the transaction workflow. Planning contain
 Ordinary expense entry defaults to Unallocated and saves blank categories as Uncategorized. Envelope shortfalls still require an explicit correction. Movement between envelopes does not change total cash. Fund preview uses the same submitted values as Save.
 
 Version 5 books migrate through version 6 before adding the version 7 corporate-actions list. Saved books containing unsupported dividends open in recovery, where the original book can be exported and a compatible backup can be restored. Recovery displays no computed balance for an unsupported book.
+
+## Everyday tracking and optional Planning
+
+The empty envelope ID still means Unallocated. A new expense uses it when no budget envelope is chosen, regardless of category. The expense reduces both Unallocated and recorded cash. If cash was already assigned, Unallocated can become negative while total cash remains nonnegative. The magnitude of that deficit is the amount by which envelope assignments exceed recorded cash. The evaluator allows that deficit only up to recorded unassigned expense debits. It still validates named envelope balances, goal designations within their envelopes, and all existing links. Refunds continue to post to their own selected pool, so reassigning an expense leaves its linked refunds in place.
+
+Ready to Spend is unavailable during an imbalance. Planning labels envelope figures as assignments and flags any goal designations exceeding recorded cash. To resolve the deficit, move undesignated money back to Unallocated or edit the existing expense to assign it to an envelope. A release frees a goal designation inside the same envelope, after which a move can return the amount to Unallocated. Saving an allocation cannot worsen the shortfall. Saving an increased designation cannot enlarge a gap between designated money and recorded cash. Ordinary tracking can continue as long as total recorded cash covers it.
+
+The same version 7 records and IndexedDB revision checks cover quick entry, edits, templates, bill payments, receipts, and backup restore. No schema migration or ledger rewrite was needed.

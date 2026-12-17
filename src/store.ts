@@ -1,5 +1,5 @@
 import {openDB} from 'idb'
-import {evaluate,check,UnsupportedDividend,blank,type State,stamp,today,split} from './model'
+import {evaluate,validatePlanningChange,check,UnsupportedDividend,blank,type State,stamp,today,split} from './model'
 const db=()=>openDB('rose-reserve',1,{upgrade(d){d.createObjectStore('books')}})
 export function demoBook(){
  const s=blank(),date=today(),notes=''
@@ -32,14 +32,15 @@ export async function read(demo:boolean){
  }finally{d.close()}
 }
 export const maxBytes=8*1024*1024
-export async function commit(data:State,rev:number){
- const s=evaluate(data).s
+export async function commit(data:State,rev:number,{replace=false}={}){
+ const after=evaluate(data),s=after.s
  check(new Blob([JSON.stringify(s)]).size<=maxBytes,'Backup limit of 8 MiB exceeded.')
  const d=await db(),key=Number(s.demo)
  try{
  const tx=d.transaction('books','readwrite')
  const row=await tx.store.get(key)
  check(row?.rev===rev,'Changed in another tab. Close this form and reopen the latest record.')
+ if(!replace)validatePlanningChange(evaluate(row.s),after)
  const next={s,rev:rev+1}
  await Promise.all([tx.store.put(next,key),tx.done])
  return next

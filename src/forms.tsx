@@ -1,7 +1,7 @@
 import {useState,useRef,useLayoutEffect,type ReactNode} from 'react'
 import {portfolio} from './portfolio'
 import {X,Plus,ArrowUp,ArrowDown} from 'lucide-react'
-import {type Entry,type State,stamp,today,cents,usd,check,find,split,evaluate,expenseCategory,FundingShortfall,eligible,accountName,ticker,recentDefaults} from './model'
+import {type Entry,type State,stamp,today,cents,usd,check,find,split,evaluate,validatePlanningChange,expenseCategory,FundingShortfall,eligible,accountName,ticker,recentDefaults} from './model'
 export type Section='trackers'|'accounts'|'projects'|'payments'|'assets'|'goals'|'bills'|'entries'
 export type Action=Entry['kind']|Exclude<Section,'entries'>|'Setup'|'Preferences'|'Restore'
 export type Request={action:Action,id?:string,link?:string,data?:State,editingTemplate?:boolean,templateId?:string,due?:string}
@@ -10,7 +10,7 @@ export const saveFile=(s:Pick<State,'demo'>,content=JSON.stringify(s),ext='json'
  a.href=URL.createObjectURL(new Blob([content],{type:ext==='json'?'application/json':'text/csv'}))
  a.download='Rose-Reserve'+(s.demo?'-demo':'')+'-'+today()+'.'+ext;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
 }
-export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=>Promise<void>,loadTemplate:(id:string)=>void,book:State,request:Request,close:()=>void,save:(s:State,message:string)=>Promise<void>}){
+export function Dialog({book,request,close,save,loadTemplate,backup,restoreFocusFallback}:{restoreFocusFallback:()=>void,backup:()=>Promise<void>,loadTemplate:(id:string)=>void,book:State,request:Request,close:()=>void,save:(s:State,message:string)=>Promise<void>}){
  const ref=useRef<HTMLDialogElement>(null)
  const {action:k,id='',link='',data}=request
  const m=evaluate(book),s=m.s
@@ -42,8 +42,8 @@ export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=
  const select=(label:string,key:string,options:Options,fallback='',optional=false,disabled=false)=><label>{label}<select name={key} required={!optional} defaultValue={String(values[key]??fallback)} disabled={disabled}>{!optional&&!fallback&&!values[key]&&<option value="">Choose…</option>}{options.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}</select></label>
  const tick=(label:string,key:string,v=false)=><label className="tick"><input name={key} type="checkbox" defaultChecked={Boolean(values[key]??v)}/>{label}</label>
  const active=s.accounts.filter(a=>!a.archived||values.account===a.id||values.to===a.id||values.from===a.id)
- const envelopes=active.map(a=>({id:a.id,name:a.name+' · '+usd(m.free[a.id])}))
- const pools=[{id:'',name:'Unallocated · '+usd(m.free[''])},...envelopes]
+ const envelopes=active.map(a=>({id:a.id,name:a.name+' · '+usd(m.free[a.id])+(m.planningShortfall?' undesignated':' available')}))
+ const pools=[{id:'',name:'Unallocated · '+(m.planningShortfall?usd(m.planningShortfall)+' short':usd(m.free['']))},...envelopes]
  const none={id:'',name:'None'}
  const project=select('Project (optional)','project',[none,...s.projects],link,true)
  const notes=<label>Notes (optional)<textarea name="notes" maxLength={4000} defaultValue={String(values.notes??'')}/></label>
@@ -51,7 +51,8 @@ export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=
  const bill=k==='Expense'&&(values.bill||link)?find(s.bills,String(values.bill||link)):null
  const receipt=k==='Preset'?String(values.receipt||link):''
  const source=k==='Refund'?find(s.entries,String(values.original||link)):null
- const allocationDefault=receipt?Math.min(m.free[''],(find(s.entries,receipt) as {amount:number}).amount):m.free['']
+ const unallocated=Math.max(0,m.free[''])
+ const allocationDefault=receipt?Math.min(unallocated,(find(s.entries,receipt) as {amount:number}).amount):unallocated
  const amt=field(k==='Holding'?'Total cost basis ($)':'Amount ($)','amount','cash',payment?num(m.left[payment.id]):bill?num(bill.amount):k==='Preset'?num(allocationDefault):'')
  const date=field(k==='Income'?'Date received':k==='Expense'?'Date paid':'Date','date','date',localDate,false,{max:today()})
  const config=k==='accounts'
@@ -61,7 +62,7 @@ export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=
  const theme=select('Theme','theme',['system','light','dark'].map(id=>({id,name:id})),s.theme)
  const name=field('Name','name')
  const client=field('Client (optional)','client','text','',true)
- const category=<>{field(k==='Expense'&&!bill?'Expense category (optional)':'Expense category','category','text',bill?.category,k==='Expense'&&!bill,{list:'category-options'})}<datalist id="category-options"><option value="Uncategorized"/></datalist></>
+ const category=<>{field(k==='Expense'?'Expense category (optional)':'Expense category','category','text',bill?.category,k==='Expense',{list:'category-options'})}<datalist id="category-options"><option value="Uncategorized"/></datalist></>
  const targetDate=field('Target date (optional)','date','date','',true)
  const goalFields=<>{field('Goal name','name')}{field('Target ($)','target','cash')}{targetDate}{select('Savings envelope','account',accounts.filter(a=>a.saving&&!a.archived),accounts.find(a=>a.saving&&!a.archived)?.id,false,!!id)}{field('Goal color','color','color','#31735a')}</>
  const prefs=<>{field('Display name (optional)','display','text',s.name,true)}{theme}{tick('Enable animation','motion',s.motion)}</>
@@ -99,29 +100,31 @@ export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=
  case 'Preferences':body=prefs;break
  case 'Restore':{
  const r=evaluate(data),valuation=portfolio(r)
- body=<><p>{r.s.trackers.length} spending trackers · {r.included.length} selected envelopes · {r.s.templates.length} templates · {r.s.entries.length} ledger entries · {r.s.accounts.length} envelopes · {r.s.goals.length} goals · {r.s.projects.length} projects · {r.s.payments.length} expected payments · {r.s.bills.length} bills · {r.s.assets.length} securities</p><b>{usd(r.total)} cash · {usd(r.savings)} savings · Priced holdings {valuation.market===null?'unavailable':usd(valuation.market)}{valuation.missing.length?' · Partial · Excludes '+valuation.missing.map(ticker).join(', '):''}</b><button type="button" disabled={busy} onClick={async()=>{
+ body=<><p>{r.s.trackers.length} spending trackers · {r.included.length} selected envelopes · {r.s.templates.length} templates · {r.s.entries.length} ledger entries · {r.s.accounts.length} envelopes · {r.s.goals.length} goals · {r.s.projects.length} projects · {r.s.payments.length} expected payments · {r.s.bills.length} bills · {r.s.assets.length} securities</p><b>{usd(r.total)} cash · {usd(r.savings)} assigned to savings envelopes · Priced holdings {valuation.market===null?'unavailable':usd(valuation.market)}{valuation.missing.length?' · Partial · Excludes '+valuation.missing.map(ticker).join(', '):''}</b>{r.planningShortfall>0&&<small>Unallocated is {usd(r.planningShortfall)} short in this backup.</small>}<button type="button" disabled={busy} onClick={async()=>{
  setBusy(true)
  try{await backup();err('')}catch(e){err((e as Error).message)}finally{setBusy(false)}
  }}>Export current backup</button>{tick('Replace all current records and settings. This cannot be undone.','confirm')}</>;break}
  case 'Income':case 'Expense':{
  const income=k==='Income'
+ const envelope=String(inputs.account??values.account??bill?.preferred??'')
  body=<>{editing?<>{field('Template name','name')}{field('Default amount ($, optional)','amount','cash','',true)}</>:amt}
  {!editing&&date}
  {income?<>{payment&&<b>Outstanding {usd(m.left[payment.id])} · {payment.name}</b>}{field('Source','source','text',payment?.name,false,{list:'sources'})}<datalist id="sources">{['IT internship','Freelance websites','Rose Ridge','Other'].map(a=><option key={a}>{a}</option>)}</datalist></>:<>{bill&&<b>{bill.name} · due {String(values.due||request.due||m.due(bill))}</b>}{category}</>}
- <details><summary>More details</summary><div className="stack">
- {!income&&select('Pay from','account',pools,bill?.preferred,true)}
+ <details><summary>More details{!income&&envelope?' · '+accountName(s,envelope):''}</summary><div className="stack">
+ {!income&&<>{select('Budget envelope (optional)','account',[{id:'',name:'No envelope (Unallocated)'},...envelopes],bill?.preferred,true)}
+ <small>This choice assigns spending in Planning. It does not identify the bank account or payment method used.</small></>}
  {income?client:<>{field('Merchant (optional)','merchant','text','',true)}{field('Tags (optional, comma separated)','tags','text','',true)}</>}
- {!payment&&project}{notes}
+ {payment&&payment.project&&<small>Project from expected payment · {find(s.projects,payment.project).name}</small>}{!payment&&project}{notes}
  </div></details>
  {editing&&<small>Saving a template leaves your balances unchanged.</small>}
  </>;break}
  case 'Refund':body=select(source?.kind==='Income'?'Reverse from':'Return to','account',pools,'',true);break
  case 'Move':body=<>{select('From','from',pools,'',true)}{select('To','to',pools,link,true)}</>;break
- case 'Preset':body=<small>Distribute {usd(m.free[''])} available in Unallocated using your current percentages.</small>;break
+ case 'Preset':body=<small>{m.planningShortfall?'Resolve the Unallocated shortfall before adding an allocation.':<>Distribute {usd(unallocated)} available in Unallocated using your current percentages.</>}</small>;break
  case 'goals':body=<>{goalFields}{id&&<small>Changing the target or deadline leaves existing funding in place.</small>}</>;break
  case 'Fund':case 'Release':{
  const g=find(s.goals,String(values.goal||link))
- body=<><b>{g.name} · {usd(m.funded[g.id])} saved</b>{k==='Fund'?select('Fund from (available)','from',pools,g.account,true):<small>Released cash stays in {find(s.accounts,g.account).name}.</small>}</>;break}
+ body=<><b>{g.name} · {usd(m.funded[g.id])} designated</b>{k==='Fund'?select('Fund from','from',pools,g.account,true):<small>Released cash stays in {find(s.accounts,g.account).name}.</small>}</>;break}
  case 'projects':body=<>{name}{client}{field('Hours worked','hours','number','0',false,{step:'any',min:0})}{notes}</>;break
  case 'payments':body=<>{field('Client or source','name')}{amt}{field('Due date (optional)','date','date','',true)}{project}{notes}{tick('Cancel outstanding balance','canceled')}</>;break
  case 'bills':body=<>{name}{amt}{category}{select('Frequency','frequency',['weekly','monthly','yearly'].map(id=>({id,name:id})),'monthly')}{field('First scheduled date','date','date',today())}<small>Each paid or skipped date advances the schedule. Change the first date to restart future reminders. Previously paid and skipped dates stay recorded.</small>
@@ -223,20 +226,32 @@ export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=
   set(fieldsOf(form))
   d.showModal()
   form.querySelector<HTMLElement>('input:not([type=checkbox]),select')?.focus()
-  return()=>{d.close();if(opener instanceof HTMLElement&&opener.isConnected)opener.focus()}
+  return()=>{
+   d.close()
+   if(opener instanceof HTMLElement&&opener.isConnected)opener.focus({preventScroll:true})
+   const restored=document.activeElement
+   requestAnimationFrame(()=>{
+    const active=document.activeElement
+    if(document.querySelector('dialog[open]')||active===opener&&opener?.isConnected)return
+    if(active===restored||active===document.body)restoreFocusFallback()
+   })
+  }
  // Each dialog starts with its original fields. Templates mount a fresh dialog.
  },[])
- useLayoutEffect(()=>{if(discard)keepButton.current?.focus()},[discard])
+ useLayoutEffect(()=>{
+  if(discard)keepButton.current?.focus()
+  else if(previousFocus.current){
+   previousFocus.current.focus()
+   previousFocus.current=null
+  }
+ },[discard])
  function dismiss(){
   if(busy||lock.current)return
   if(!changed()){close();return}
   previousFocus.current=document.activeElement instanceof HTMLElement?document.activeElement:null
   setDiscard(true)
  }
- function keepEditing(){
-  setDiscard(false)
-  requestAnimationFrame(()=>previousFocus.current?.focus())
- }
+ function keepEditing(){setDiscard(false)}
  async function submit(form:HTMLFormElement){
   if(k==='Skip'&&id&&!deleting)return close()
   const message=deleting?'Record deleted.':k==='Restore'?'Data restored.':editing?'Template saved.':
@@ -250,16 +265,17 @@ export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=
  if(!amount&&!deleting)return <small>Enter an amount to preview the movement.</small>
  try{
  const after=evaluate(draft(inputs))
+ validatePlanningChange(m,after)
  const row=(label:string,before:number,next:number)=><div className="line balance">{label}<b>{usd(before)} → {usd(next)}</b></div>
  return <section className="inset" aria-live="polite"><b>Preview · before → after</b>
  {['',...s.accounts.map(a=>a.id)].map(key=>{
  const balance=m.balances[key],free=m.free[key]
  if(balance===after.balances[key]&&free===after.free[key])return null
  return <div key={key}>{row(accountName(s,key),balance,after.balances[key])}
- {(free!==balance||after.free[key]!==after.balances[key])&&row('Available',free,after.free[key])}</div>
+ {(free!==balance||after.free[key]!==after.balances[key])&&row('Undesignated',free,after.free[key])}</div>
  })}
  {s.goals.filter(g=>m.funded[g.id]!==after.funded[g.id]).map(g=><div key={g.id}>{row(g.name+' · designated',m.funded[g.id],after.funded[g.id])}</div>)}
- {row('Total savings',m.savings,after.savings)}
+ {row('Savings envelope assignments',m.savings,after.savings)}
  {row('Tracked cash',m.total,after.total)}
  <small>Designated cash stays inside its savings envelope. Release it before spending.</small></section>
  }catch(e){return <small aria-live="polite">{(e as Error).message}</small>}
@@ -284,6 +300,11 @@ export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=
   err('')
   try{await submit(form)}catch(ex){
    allowCorrection(ex instanceof FundingShortfall)
+   const account=form.elements.namedItem('account')
+   if(ex instanceof FundingShortfall&&k==='Expense'&&account instanceof HTMLSelectElement&&account.value){
+    const details=account.closest('details')
+    if(details)details.open=true
+   }
    err('Save failed. '+(ex as Error).message)
    setBusy(false)
    lock.current=false

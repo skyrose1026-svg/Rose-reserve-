@@ -182,7 +182,7 @@ it('reconciles pool activity, savings designations and selected spending across 
  }
  s.entries.push({...base(),kind:'Expense',category:'Fuel',account:car.id,project:'',bill:'',due:'',amount:109})
  s.month='2001-01'
- expect(evaluate(s).ready).toBe(before.ready-109)
+ expect(evaluate(s).ready).toBe(120000+40000-6350-109)
  expect(evaluate(s).total).toBe(before.total-109)
  s.entries.push({...base(),kind:'Move',from:personal.id,to:'',amount:before.free[personal.id]})
  car.rate+=personal.rate
