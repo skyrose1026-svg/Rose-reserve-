@@ -97,6 +97,7 @@ it('reconciles review totals, category refunds and separate cash movements with 
 it('migrates v4 reminders without modifying linked settings or ledger',()=>{
  const legacy=JSON.parse(JSON.stringify(blank()))
  legacy.version=4
+ delete legacy.corporateActions
  delete legacy.groups
  delete legacy.watchlist
  delete legacy.checkins

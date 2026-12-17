@@ -1,35 +1,36 @@
-import {useState,useRef,useEffect,type ReactNode} from 'react'
-import {portfolio,removeGroup} from './portfolio'
+import {useState,useRef,useLayoutEffect,type ReactNode} from 'react'
+import {portfolio} from './portfolio'
 import {X,Plus,ArrowUp,ArrowDown} from 'lucide-react'
-import {type Entry,type State,stamp,today,cents,usd,check,find,split,evaluate,designs,eligible,accountName,ticker,recentDefaults} from './model'
-export type Section='groups'|'trackers'|'accounts'|'projects'|'payments'|'assets'|'goals'|'bills'|'entries'
-export type Action=Entry['kind']|Exclude<Section,'entries'>|'Setup'|'Preferences'|'Gallery'|'Restore'|'Research'
-export type Request={action:Action,id?:string,link?:string,data?:State,editingTemplate?:boolean,templateId?:string,fromIncome?:boolean,due?:string}
-export const saveFile=(s:State,content=JSON.stringify(s),ext='json')=>{
+import {type Entry,type State,stamp,today,cents,usd,check,find,split,evaluate,expenseCategory,FundingShortfall,eligible,accountName,ticker,recentDefaults} from './model'
+export type Section='trackers'|'accounts'|'projects'|'payments'|'assets'|'goals'|'bills'|'entries'
+export type Action=Entry['kind']|Exclude<Section,'entries'>|'Setup'|'Preferences'|'Restore'
+export type Request={action:Action,id?:string,link?:string,data?:State,editingTemplate?:boolean,templateId?:string,due?:string}
+export const saveFile=(s:Pick<State,'demo'>,content=JSON.stringify(s),ext='json')=>{
  const a=document.createElement('a')
  a.href=URL.createObjectURL(new Blob([content],{type:ext==='json'?'application/json':'text/csv'}))
  a.download='Rose-Reserve'+(s.demo?'-demo':'')+'-'+today()+'.'+ext;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
 }
-export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=>Promise<void>,loadTemplate:(id:string)=>void,book:State,request:Request,close:()=>void,save:(s:State)=>Promise<void>}){
+export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=>Promise<void>,loadTemplate:(id:string)=>void,book:State,request:Request,close:()=>void,save:(s:State,message:string)=>Promise<void>}){
  const ref=useRef<HTMLDialogElement>(null)
- useEffect(()=>{const d=ref.current!;const opener=document.activeElement
- d.showModal()
- d.querySelector<HTMLElement>('input:not([type=checkbox]),select')?.focus()
- return()=>{d.close();if(opener instanceof HTMLElement&&opener.isConnected)opener.focus()}},[])
  const {action:k,id='',link='',data}=request
  const m=evaluate(book),s=m.s
  const [error,err]=useState(''),[busy,setBusy]=useState(false),[deleting,del]=useState(false)
  const [accounts,setAccounts]=useState(book.accounts)
  const [inputs,set]=useState<Record<string,string>>({})
+ const [fundingError,allowCorrection]=useState(false)
+ const [discard,setDiscard]=useState(false)
+ const formRef=useRef<HTMLFormElement>(null)
+ const keepButton=useRef<HTMLButtonElement>(null)
+ const previousFocus=useRef<HTMLElement|null>(null)
+ const initial=useRef('')
  const [corrections,correct]=useState<string[]>([])
- const section:Section=k==='groups'||k==='trackers'||k==='projects'||k==='payments'||k==='assets'||k==='goals'||k==='bills'?k:'entries'
+ const section:Section=k==='trackers'||k==='projects'||k==='payments'||k==='assets'||k==='goals'||k==='bills'?k:'entries'
  const old=s[section].find(x=>x.id===id)
  const quick=k==='Income'||k==='Expense'
  const editing=request.editingTemplate
  const template=request.templateId?find(s.templates,request.templateId):undefined
- const defaults=quick&&!editing&&!link&&!old?recentDefaults(s,k):{}
- const security=k==='Research'?find(s.assets,link):undefined
- const values:Record<string,unknown>={...(security?.journal??old??template??defaults)}
+ const defaults=k==='Income'&&!editing&&!link&&!old?recentDefaults(s,k):{}
+ const values:Record<string,unknown>={...(old??template??defaults)}
  const [localDate]=useState(today)
  const num=(n:number)=>(n/100).toFixed(2)
  function field(label:string,key:string,type='text',fallback='',optional=false,props:React.InputHTMLAttributes<HTMLInputElement>={}){
@@ -53,17 +54,17 @@ export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=
  const allocationDefault=receipt?Math.min(m.free[''],(find(s.entries,receipt) as {amount:number}).amount):m.free['']
  const amt=field(k==='Holding'?'Total cost basis ($)':'Amount ($)','amount','cash',payment?num(m.left[payment.id]):bill?num(bill.amount):k==='Preset'?num(allocationDefault):'')
  const date=field(k==='Income'?'Date received':k==='Expense'?'Date paid':'Date','date','date',localDate,false,{max:today()})
- const config=k==='Setup'||k==='accounts'
- const entry=!editing&&section==='entries'&&!config&&!['Preferences','Gallery','Restore','Research'].includes(k)
- const title=({Research:'Research journal',groups:'watchlist group',trackers:'spending tracker',Setup:'Set up Rose Reserve',Preferences:'Preferences',Gallery:'Savings designs',Restore:'Replace all data',accounts:'Budget presets',projects:'project',payments:'expected payment',goals:'goal',assets:'security',bills:'bill reminder',Opening:'opening cash',Move:'Move money',Preset:'Apply budget preset',Fund:'Fund goal',Release:'Withdraw designation',Refund:'refund',Holding:'opening holding',Income:'income',Expense:'expense',Buy:'purchase',Sell:'sale',Skip:'Skip occurrence',Dividend:'dividend'})[k]
+ const config=k==='accounts'
+ const entry=!editing&&section==='entries'&&!config&&!['Setup','Preferences','Restore'].includes(k)
+ const title=({trackers:'spending tracker',Setup:'Set up Rose Reserve',Preferences:'Preferences',Restore:'Replace all data',accounts:'Budget presets',projects:'project',payments:'expected payment',goals:'goal',assets:'security',bills:'bill reminder',Opening:'opening cash',Move:'Move between envelopes',Preset:'Apply budget preset',Fund:'Fund goal',Release:'Withdraw designation',Refund:'refund',Holding:'opening holding',Income:'income',Expense:'expense',Buy:'purchase',Sell:'sale',Skip:'Skip occurrence',Dividend:'dividend'})[k]
  let body:ReactNode
  const theme=select('Theme','theme',['system','light','dark'].map(id=>({id,name:id})),s.theme)
  const name=field('Name','name')
  const client=field('Client (optional)','client','text','',true)
- const category=<>{field('Expense category','category','text',bill?.category,false,{list:'category-options'})}<datalist id="category-options"><option value="Uncategorized"/></datalist></>
+ const category=<>{field(k==='Expense'&&!bill?'Expense category (optional)':'Expense category','category','text',bill?.category,k==='Expense'&&!bill,{list:'category-options'})}<datalist id="category-options"><option value="Uncategorized"/></datalist></>
  const targetDate=field('Target date (optional)','date','date','',true)
- const goalFields=<>{field(k==='Setup'?'First savings goal (optional)':'Goal name','name','text','',k==='Setup')}{field('Target ($)','target','cash','',k==='Setup')}{targetDate}{select('Savings envelope','account',accounts.filter(a=>a.saving&&!a.archived),accounts.find(a=>a.saving&&!a.archived)?.id,k==='Setup',!!id)}{field('Goal color','color','color','#31735a')}</>
- const prefs=<>{field('Display name','display','text',s.name)}{theme}{tick('Enable animation','motion',s.motion)}</>
+ const goalFields=<>{field('Goal name','name')}{field('Target ($)','target','cash')}{targetDate}{select('Savings envelope','account',accounts.filter(a=>a.saving&&!a.archived),accounts.find(a=>a.saving&&!a.archived)?.id,false,!!id)}{field('Goal color','color','color','#31735a')}</>
+ const prefs=<>{field('Display name (optional)','display','text',s.name,true)}{theme}{tick('Enable animation','motion',s.motion)}</>
  switch(k){
  case 'trackers':
  body=<>{select('Match by','field',['Category','Merchant','Tag'].map(id=>({id,name:id})),'Category')}
@@ -72,7 +73,8 @@ export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=
  {field('Monthly threshold ($, optional)','threshold','cash','',true)}
  <small>Blank or zero disables the threshold. Trackers never reserve cash.</small></>
  break
- case 'Setup':case 'accounts':{
+ case 'Setup':body=<>{prefs}{field('Opening cash ($, optional)','opening','cash','',true)}</>;break
+ case 'accounts':{
  const change=(i:number,changes:Partial<State['accounts'][number]>)=>setAccounts(accounts.map((a,j)=>{
  if(i!==j)return a
  const next={...a,...changes}
@@ -80,7 +82,7 @@ export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=
  return next
  }))
  const move=(i:number,j:number)=>{const copy=accounts.slice();copy.splice(j,0,...copy.splice(i,1));setAccounts(copy)}
- body=<>{k==='Setup'&&<>{prefs}{field('Opening cash ($, optional)','opening','cash','',true)}</>}
+ body=<>
  <h3>Allocation percentages · {accounts.reduce((n,a)=>n+a.rate,0)/100}%</h3><small>Use two decimal places. Changes apply to future allocations. Mark bill and investment envelopes here. Only ordinary spending envelopes can count toward Ready to Spend.</small>
  {accounts.map((a,i)=><div className="preset" key={a.id}><div className="line">
  <input aria-label="Envelope name" required maxLength={120} value={a.name} onChange={e=>change(i,{name:e.target.value})}/>
@@ -93,32 +95,33 @@ export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=
  <label className="tick"><input type="checkbox" aria-label={'Include '+a.name+' in Ready to Spend'} disabled={!eligible(a)} checked={eligible(a)&&!!a.ready} onChange={()=>change(i,{ready:!a.ready})}/>Include in Ready to Spend</label></>}
  </div>)}
  <button type="button" onClick={()=>setAccounts([...accounts,{...stamp(),name:'',rate:0,saving:false,archived:false}])}><Plus/> Add envelope</button>
- {k==='Setup'&&goalFields}</>;break}
- case 'Preferences':body=<>{prefs}<h3>Unlock thresholds ($)</h3>{designs.map((a,i)=><div key={a}>{field(a,'t'+i,'cash',num(s.thresholds[i]),false,{readOnly:!i})}</div>)}</>;break
+ </>;break}
+ case 'Preferences':body=prefs;break
  case 'Restore':{
  const r=evaluate(data),valuation=portfolio(r)
- body=<><p>{r.s.watchlist.length} watched · {r.s.groups.length} groups · {r.s.assets.filter(a=>a.journal).length} journals · {r.s.checkins.length} weekly check-ins · {r.s.achievements.length} achievements · {r.s.trackers.length} spending trackers · {r.included.length} selected envelopes · {r.s.templates.length} templates · {r.s.entries.length} ledger entries · {r.s.accounts.length} envelopes · {r.s.goals.length} goals · {r.s.projects.length} projects · {r.s.payments.length} expected payments · {r.s.bills.length} bills · {r.s.assets.length} securities</p><b>{usd(r.total)} cash · {usd(r.savings)} savings · Priced holdings {valuation.market===null?'unavailable':usd(valuation.market)}{valuation.missing.length?' · Partial · Excludes '+valuation.missing.map(ticker).join(', '):''}</b><button type="button" disabled={busy} onClick={async()=>{
+ body=<><p>{r.s.trackers.length} spending trackers · {r.included.length} selected envelopes · {r.s.templates.length} templates · {r.s.entries.length} ledger entries · {r.s.accounts.length} envelopes · {r.s.goals.length} goals · {r.s.projects.length} projects · {r.s.payments.length} expected payments · {r.s.bills.length} bills · {r.s.assets.length} securities</p><b>{usd(r.total)} cash · {usd(r.savings)} savings · Priced holdings {valuation.market===null?'unavailable':usd(valuation.market)}{valuation.missing.length?' · Partial · Excludes '+valuation.missing.map(ticker).join(', '):''}</b><button type="button" disabled={busy} onClick={async()=>{
  setBusy(true)
  try{await backup();err('')}catch(e){err((e as Error).message)}finally{setBusy(false)}
  }}>Export current backup</button>{tick('Replace all current records and settings. This cannot be undone.','confirm')}</>;break}
  case 'Income':case 'Expense':{
  const income=k==='Income'
  body=<>{editing?<>{field('Template name','name')}{field('Default amount ($, optional)','amount','cash','',true)}</>:amt}
- {income?<>{payment&&<b>Outstanding {usd(m.left[payment.id])} · {payment.name}</b>}{field('Source','source','text',payment?.name,false,{list:'sources'})}<datalist id="sources">{['IT internship','Freelance websites','Rose Ridge','Other'].map(a=><option key={a}>{a}</option>)}</datalist></>:<>{bill&&<b>{bill.name} · due {String(values.due||request.due||m.due(bill))}</b>}{category}{select('Pay from','account',pools,bill?.preferred,true)}</>}
- <details><summary>More details</summary><div className="stack">
  {!editing&&date}
- {income?client:<>{field('Merchant','merchant','text','',true)}{field('Tags (comma separated)','tags','text','',true)}</>}
+ {income?<>{payment&&<b>Outstanding {usd(m.left[payment.id])} · {payment.name}</b>}{field('Source','source','text',payment?.name,false,{list:'sources'})}<datalist id="sources">{['IT internship','Freelance websites','Rose Ridge','Other'].map(a=><option key={a}>{a}</option>)}</datalist></>:<>{bill&&<b>{bill.name} · due {String(values.due||request.due||m.due(bill))}</b>}{category}</>}
+ <details><summary>More details</summary><div className="stack">
+ {!income&&select('Pay from','account',pools,bill?.preferred,true)}
+ {income?client:<>{field('Merchant (optional)','merchant','text','',true)}{field('Tags (optional, comma separated)','tags','text','',true)}</>}
  {!payment&&project}{notes}
  </div></details>
  {editing&&<small>Saving a template leaves your balances unchanged.</small>}
  </>;break}
  case 'Refund':body=select(source?.kind==='Income'?'Reverse from':'Return to','account',pools,'',true);break
  case 'Move':body=<>{select('From','from',pools,'',true)}{select('To','to',pools,link,true)}</>;break
- case 'Preset':body=<small>Distribute {usd(m.free[''])} available in Unallocated using your current percentages. You can fund a goal after saving.</small>;break
+ case 'Preset':body=<small>Distribute {usd(m.free[''])} available in Unallocated using your current percentages.</small>;break
  case 'goals':body=<>{goalFields}{id&&<small>Changing the target or deadline leaves existing funding in place.</small>}</>;break
  case 'Fund':case 'Release':{
  const g=find(s.goals,String(values.goal||link))
- body=<><b>{g.name} · {usd(m.funded[g.id])} saved</b>{k==='Fund'?select('Fund from (available)','from',pools,request.fromIncome?'':g.account,true):<small>Released cash stays in {find(s.accounts,g.account).name}.</small>}</>;break}
+ body=<><b>{g.name} · {usd(m.funded[g.id])} saved</b>{k==='Fund'?select('Fund from (available)','from',pools,g.account,true):<small>Released cash stays in {find(s.accounts,g.account).name}.</small>}</>;break}
  case 'projects':body=<>{name}{client}{field('Hours worked','hours','number','0',false,{step:'any',min:0})}{notes}</>;break
  case 'payments':body=<>{field('Client or source','name')}{amt}{field('Due date (optional)','date','date','',true)}{project}{notes}{tick('Cancel outstanding balance','canceled')}</>;break
  case 'bills':body=<>{name}{amt}{category}{select('Frequency','frequency',['weekly','monthly','yearly'].map(id=>({id,name:id})),'monthly')}{field('First scheduled date','date','date',today())}<small>Each paid or skipped date advances the schedule. Change the first date to restart future reminders. Previously paid and skipped dates stay recorded.</small>
@@ -129,22 +132,14 @@ export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=
  {field('Management URL (optional)','url','url','',true,{maxLength:4000,placeholder:'https://…'})}
  {select('Decision (optional)','decision',[none,...['Keep','Review','Intend to cancel'].map(id=>({id,name:id}))],'',true)}
  <small>Intend to cancel keeps reminders active. Pausing only affects Rose Reserve.</small>{tick('Paused','paused')}</>;break
- case 'groups':body=name;break
- case 'Research':{
- const area=(label:string,key:string,value=String(values[key]??''))=><label>{label}<textarea name={key} maxLength={key==='sources'?undefined:4000} defaultValue={value}/></label>
- body=<><b>{ticker(security!)}</b><small>Personal research · All fields optional. Target prices are notes only. No orders or alerts are created.</small>
- {area('Why I’m watching','why')}{area('Main risks','risks')}{area('Questions','questions')}
- {field('Review date','review','date','',true)}
- {area('Source URLs · one HTTP or HTTPS link per line','sources',security?.journal?.sources.join('\n')??'')}
- {field('Personal target price ($)','targetPrice','text','',true,{inputMode:'decimal'})}</>
- break}
  case 'assets':body=<>{field('Symbol','symbol')}{field('Name (optional)','name','text','',true)}
  {field('Exchange (optional)','exchange','text','',true,{maxLength:40})}
- {!id&&<small>Only the symbol is required. New securities start in Ungrouped.</small>}
+ {!id&&<small>Only the symbol is required. </small>}
  {field('Manual price ($, optional)','price','text','',true)}{field('Price as of','asOf','date','',true,{max:today()})}
  {select('Asset type','assetType',['Unknown','Stock','ETF'].map(id=>({id,name:id})),'Unknown')}
  {field('Sector (optional)','sector','text','',true)}<small>Use verified classifications only. Leave uncertain sectors blank.</small>{notes}</>;break
  case 'Holding':case 'Buy':case 'Sell':body=<>{select('Security','asset',s.assets.map(a=>({id:a.id,name:ticker(a)+' · '+a.name})),link)}{field('Quantity','quantity')}{k==='Holding'?amt:<>{field('Unit price ($)','price')}{field('Fees ($)','fees','cash','0')}{select(k==='Buy'?'Funding envelope':'Destination envelope','account',envelopes)}</>}</>;break
+ case 'Dividend':body=null;break
  case 'Skip':body=id?<p>Delete this skip to restore the scheduled date {String(values.due)}.</p>:<p>Skip {find(s.bills,link).name} on {m.due(find(s.bills,link))} without recording an expense?</p>;break
  }
  function draft(fields:Record<string,string>){
@@ -157,32 +152,32 @@ export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=
  const base={...(template?{id:template.id,created:template.created,updated:meta.updated}:meta),
  name:v('name'),amount:v('amount')?money('amount'):undefined,archived:template?.archived??false,project:v('project'),notes:v('notes')}
  const item=k==='Income'?{...base,kind:k,source:v('source'),client:v('client')} as const:
- {...base,kind:k,category:v('category'),account:v('account'),merchant:v('merchant'),tags:v('tags')} as const
+ {...base,kind:k,category:expenseCategory(v('category')),account:v('account'),merchant:v('merchant'),tags:v('tags')} as const
  if(template)d.templates[d.templates.findIndex(t=>t.id===template.id)]=item
  else d.templates.push(item)
  return d
  }
  const templated=!!template||values.templated===true
- if(deleting&&k==='groups')return removeGroup(d,id)
  if(deleting){
+ if(k==='assets')check(!find(s.assets,id).journal&&!s.watchlist.some(w=>w.asset===id),'This security has legacy data and must be kept.')
  d[section].splice(d[section].findIndex(x=>x.id===id),1)
- if(k==='assets')d.watchlist=d.watchlist.filter(w=>w.asset!==id)
  }
  else{
  if(config)d.accounts=accounts.map(a=>({...a,updated:new Date().toISOString()}))
  if(k==='Setup'||k==='Preferences'){d.name=v('display');d.theme=v('theme') as State['theme'];d.motion=!!v('motion');d.setup=true}
  switch(k){
  case 'Restore':check(v('confirm')&&data?.demo===s.demo,'Confirm replacement using a backup from this mode.');return data
- case 'Preferences':d.thresholds=designs.map((_,i)=>cents(v('t'+i),true));break
- case 'Setup':case 'goals':
- if(k==='Setup'&&cents(v('opening'),true))d.entries.push({...stamp(),date:today(),notes:'',kind:'Opening',amount:money('opening')})
- if(k==='goals'||v('name')||v('target')){put(d.goals,{...goal,archived:values.archived===true,target:money('target')});if(!id&&!m.selectedGoal)d.selected=goal.id}break
+ case 'Preferences':break
+ case 'Setup':
+ if(cents(v('opening'),true))d.entries.push({...stamp(),date:today(),notes:'',kind:'Opening',amount:money('opening')})
+ break
+ case 'goals':put(d.goals,{...goal,archived:values.archived===true,target:money('target')});if(!id&&!m.selectedGoal)d.selected=goal.id;break
  case 'Income':record({...common,templated,kind:k,amount:money('amount'),source:v('source'),client:v('client'),project:payment?.project??v('project'),payment:payment?.id||''});break
- case 'Expense':record({...common,templated,merchant:v('merchant'),tags:v('tags'),kind:k,amount:money('amount'),category:v('category'),account:v('account'),project:v('project'),bill:bill?.id||'',due:bill?String(values.due||request.due||m.due(bill)):''});break
+ case 'Expense':record({...common,templated,merchant:v('merchant'),tags:v('tags'),kind:k,amount:money('amount'),category:expenseCategory(v('category')),account:v('account'),project:v('project'),bill:bill?.id||'',due:bill?String(values.due||request.due||m.due(bill)):''});break
  case 'Refund':record({...common,kind:k,amount:money('amount'),account:v('account'),original:source!.id});break
  case 'Opening':record({...common,kind:k,amount:money('amount')});break
  case 'Move':record({...common,kind:k,amount:money('amount'),from:v('from'),to:v('to')});break
- case 'Preset':record({...common,kind:k,amount:money('amount'),parts:split(s,money('amount')),receipt});break
+ case 'Preset':record({...common,kind:k,amount:money('amount'),parts:old&&'kind'in old&&old.kind==='Preset'&&old.amount===money('amount')?old.parts:split(s,money('amount')),receipt});break
  case 'Fund':check(id||!find(s.goals,link).archived,'Unarchive this goal before funding.');record({...common,kind:k,amount:money('amount'),goal:String(values.goal||link),from:v('from')});break
  case 'Release':record({...common,kind:k,amount:money('amount'),goal:String(values.goal||link)});break
  case 'Skip':record({...common,date:today(),kind:k,bill:link,due:m.due(find(s.bills,link))});break
@@ -192,17 +187,9 @@ export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=
  for(const e of d.entries)if(e.kind==='Income'&&e.payment===meta.id){e.project=v('project');e.updated=meta.updated}break
  case 'bills':put(d.bills,{...meta,name:v('name'),category:v('category'),amount:money('amount'),frequency:v('frequency') as 'weekly',date:v('date'),paused:!!v('paused'),
  subscription:!!v('subscription'),purpose:v('purpose'),preferred:v('preferred'),url:v('url'),decision:v('decision') as State['bills'][number]['decision']});break
- case 'groups':put(d.groups,{...meta,name:v('name')});break
- case 'Research':{
- const a=find(d.assets,link)
- a.journal={why:v('why'),risks:v('risks'),questions:v('questions'),review:v('review'),targetPrice:v('targetPrice'),
- sources:v('sources').split(/\r?\n/).map(line=>line.trim()).filter(Boolean)}
- a.updated=meta.updated
- break}
  case 'assets':{
  const symbol=v('symbol').toUpperCase()
  put(d.assets,{...(id?find(s.assets,id):{}),...meta,name:v('name')||symbol,symbol,exchange:v('exchange'),assetType:v('assetType') as State['assets'][number]['assetType'],sector:v('sector'),price:v('price'),asOf:v('asOf'),notes:v('notes')})
- if(!id)d.watchlist.push({asset:meta.id,status:'Watching',group:''})
  break}
  case 'Holding':record({...common,kind:k,asset:v('asset'),quantity:v('quantity'),amount:cents(v('amount'),true)});break
  case 'Buy':case 'Sell':record({...common,kind:k,asset:v('asset'),quantity:v('quantity'),price:v('price'),fees:cents(v('fees'),true),account:v('account')});break
@@ -220,16 +207,49 @@ export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=
  return d
  }
  const fieldsOf=(form:HTMLFormElement)=>Object.fromEntries(new FormData(form)) as Record<string,string>
+ function snapshot(form:HTMLFormElement){
+  // Envelope settings include controlled fields without names.
+  const fields=Object.entries(fieldsOf(form)).map(([key,value])=>[key,value.trim()])
+  const envelopeControls=Array.from(form.querySelectorAll<HTMLInputElement>('.preset input')).map(input=>
+   input.type==='checkbox'?input.checked:input.type==='number'?input.valueAsNumber:input.value.trim())
+  return JSON.stringify([fields,config?accounts:[],envelopeControls,corrections])
+ }
+ function changed(){
+  return formRef.current&&initial.current!==snapshot(formRef.current)
+ }
+ useLayoutEffect(()=>{
+  const d=ref.current!,form=formRef.current!,opener=document.activeElement
+  initial.current=snapshot(form)
+  set(fieldsOf(form))
+  d.showModal()
+  form.querySelector<HTMLElement>('input:not([type=checkbox]),select')?.focus()
+  return()=>{d.close();if(opener instanceof HTMLElement&&opener.isConnected)opener.focus()}
+ // Each dialog starts with its original fields. Templates mount a fresh dialog.
+ },[])
+ useLayoutEffect(()=>{if(discard)keepButton.current?.focus()},[discard])
+ function dismiss(){
+  if(busy||lock.current)return
+  if(!changed()){close();return}
+  previousFocus.current=document.activeElement instanceof HTMLElement?document.activeElement:null
+  setDiscard(true)
+ }
+ function keepEditing(){
+  setDiscard(false)
+  requestAnimationFrame(()=>previousFocus.current?.focus())
+ }
  async function submit(form:HTMLFormElement){
- if(k==='Skip'&&id&&!deleting)return close()
- await save(draft(fieldsOf(form)))
+  if(k==='Skip'&&id&&!deleting)return close()
+  const message=deleting?'Record deleted.':k==='Restore'?'Data restored.':editing?'Template saved.':
+   entry&&id?'Transaction updated.':k==='Income'?'Income saved.':k==='Expense'?'Expense saved.':
+   entry?'Transaction saved.':config||k==='Preferences'||k==='Setup'?'Settings saved.':'Record saved.'
+  await save(draft(fieldsOf(form)),message)
  }
  function preview(){
  if(k!=='Preset'&&k!=='Fund'&&k!=='Release')return null
- const amount=inputs.amount??(typeof values.amount==='number'?num(values.amount):k==='Preset'?num(allocationDefault):'')
+ const amount=inputs.amount
  if(!amount&&!deleting)return <small>Enter an amount to preview the movement.</small>
  try{
- const after=evaluate(draft({date:String(values.date??localDate),from:String(values.from??''),amount,...inputs}))
+ const after=evaluate(draft(inputs))
  const row=(label:string,before:number,next:number)=><div className="line balance">{label}<b>{usd(before)} → {usd(next)}</b></div>
  return <section className="inset" aria-live="polite"><b>Preview · before → after</b>
  {['',...s.accounts.map(a=>a.id)].map(key=>{
@@ -245,24 +265,46 @@ export function Dialog({book,request,close,save,loadTemplate,backup}:{backup:()=
  }catch(e){return <small aria-live="polite">{(e as Error).message}</small>}
  }
  const lock=useRef(false)
- return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={e=>{e.preventDefault();if(!busy)close()}}>
- <form onChange={e=>set(fieldsOf(e.currentTarget))} onSubmit={async e=>{e.preventDefault();if(lock.current)return;lock.current=true;setBusy(true);try{await submit(e.currentTarget)}catch(ex){err('Save failed. '+(ex as Error).message);setBusy(false);lock.current=false;setTimeout(()=>ref.current?.querySelector('[role=alert]')?.scrollIntoView({block:'nearest'}),20)}}}>
- <header className="line"><h2 id="dialog-title">{editing?(template?'Edit ':'New '):id?'Edit ':title?.[0]===title?.[0].toLowerCase()?'Add ':''}{title}{editing?' template':''}</h2><button type="button" disabled={busy} aria-label="Close" onClick={close}><X/></button></header>
+ return <dialog ref={ref} aria-labelledby="dialog-title" onCancel={e=>{e.preventDefault();if(discard)keepEditing();else dismiss()}}>
+ <header className="line"><h2 id="dialog-title">{editing?(template?'Edit ':'New '):id?'Edit ':title?.[0]===title?.[0].toLowerCase()?'Add ':''}{title}{editing?' template':''}</h2><button type="button" disabled={busy||discard} aria-label="Close" onClick={dismiss}><X/></button></header>
+ {discard&&<section className="stack"><p>Discard your unsaved changes?</p><div className="actions"><button type="button" ref={keepButton} onClick={keepEditing}>Keep editing</button><button type="button" className="danger" onClick={close}>Discard changes</button></div></section>}
+ <form ref={formRef} hidden={discard} noValidate onChange={e=>set(fieldsOf(e.currentTarget))} onSubmit={async e=>{
+  e.preventDefault()
+  if(lock.current||discard)return
+  const form=e.currentTarget
+  const invalid=form.querySelector<HTMLInputElement|HTMLSelectElement|HTMLTextAreaElement>('input:invalid,select:invalid,textarea:invalid')
+  if(!deleting&&invalid){
+   for(let node=invalid.parentElement;node&&node!==form;node=node.parentElement)if(node instanceof HTMLDetailsElement)node.open=true
+   invalid.focus()
+   invalid.reportValidity()
+   return
+  }
+  lock.current=true
+  setBusy(true)
+  err('')
+  try{await submit(form)}catch(ex){
+   allowCorrection(ex instanceof FundingShortfall)
+   err('Save failed. '+(ex as Error).message)
+   setBusy(false)
+   lock.current=false
+   requestAnimationFrame(()=>ref.current?.querySelector<HTMLElement>('[role=alert]')?.focus())
+  }
+ }}>
  {s.demo&&<small>Demo mode · Sample records</small>}<div hidden={deleting} className="stack">
  {entry&&!quick&&k!=='Skip'&&<div className="pair">{!['Buy','Sell','Holding'].includes(k)&&amt}{date}</div>}
  {body}
  {quick&&!editing&&!id&&!link&&s.templates.some(t=>t.kind===k&&!t.archived)&&
  <label>Use template<select aria-label="Use template" value="" onChange={e=>{
  const next=e.target.value
- if(next&&next!==template?.id&&(!Object.keys(inputs).length&&!corrections.length&&!template||window.confirm('Replace this draft and any corrections with the template?')))loadTemplate(next)
+ if(next&&next!==template?.id&&(!changed()&&!template||window.confirm('Replace this draft and any corrections with the template?')))loadTemplate(next)
  }}><option value="">{template?.name??'Choose…'}</option>{s.templates.filter(t=>t.kind===k&&!t.archived).map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>}
  {entry&&!quick&&k!=='Skip'&&notes}
 
  </div>
- {deleting&&<b>{k==='groups'?'Delete this group and move its entries to Ungrouped?':k==='assets'?'Delete this security and its personal research permanently? To keep research, use Remove from watchlist instead.':k==='trackers'?'Delete this tracker? Transactions will stay unchanged.':'Delete this record and reverse its effect?'}</b>}
- {entry&&<>{corrections.map(c=><div className="stack inset" key={c}>{field('Correction ($)',c,'cash')}{select('From or release goal',c+'f',[...pools,{id:'opening',name:'Record missing opening cash'},...s.goals.map(g=>({id:'g'+g.id,name:'Release · '+g.name}))],'',true)}{inputs[c+'f']==='opening'?<small>Adds actual opening cash to Unallocated. Only use for a missing opening balance.</small>:inputs[c+'f']?.startsWith('g')?<small>Release to parent envelope</small>:select('To',c+'t',[...pools,...s.goals.filter(g=>!g.archived).map(g=>({id:'g'+g.id,name:'Fund · '+g.name}))],'',true)}<button type="button" onClick={()=>correct(corrections.filter(x=>x!==c))}>Remove correction</button></div>)}<button type="button" className="text" onClick={()=>correct([...corrections,crypto.randomUUID()])}>+ Add funding correction</button></>}
+ {deleting&&<b>{k==='assets'?'Delete this security? Securities with linked records must be kept.':k==='trackers'?'Delete this tracker? Transactions will stay unchanged.':'Delete this record and reverse its effect?'}</b>}
+ {entry&&(fundingError||corrections.length>0)&&<>{corrections.map(c=><div className="stack inset" key={c}>{field('Correction ($)',c,'cash')}{select('From or release goal',c+'f',[...pools,{id:'opening',name:'Record missing opening cash'},...s.goals.map(g=>({id:'g'+g.id,name:'Release · '+g.name}))],'',true)}{inputs[c+'f']==='opening'?<small>Adds actual opening cash to Unallocated. Only use for a missing opening balance.</small>:inputs[c+'f']?.startsWith('g')?<small>Release to parent envelope</small>:select('To',c+'t',[...pools,...s.goals.filter(g=>!g.archived).map(g=>({id:'g'+g.id,name:'Fund · '+g.name}))],'',true)}<button type="button" onClick={()=>correct(corrections.filter(x=>x!==c))}>Remove correction</button></div>)}{fundingError&&<button type="button" disabled={busy} className="text" onClick={()=>correct([...corrections,crypto.randomUUID()])}>+ Add funding correction</button>}</>}
  {preview()}
- {error&&<p role="alert">{error}</p>}
- <footer className="line">{id&&<button type="button" className="danger" onClick={()=>del(!deleting)}>{deleting?'Keep record':'Delete'}</button>}<button className="primary" formNoValidate={deleting} disabled={busy}>{busy?'Saving…':deleting?(k==='groups'?'Move to Ungrouped and delete':'Confirm deletion'):editing?'Save template':k==='Restore'?'Replace data':k==='Preset'?'Apply allocation':id&&k==='Skip'?'Close':'Save'}</button></footer>
+ {error&&<p role="alert" tabIndex={-1}>{error}</p>}
+ <footer className="line"><button type="button" disabled={busy} onClick={dismiss}>Cancel</button>{id&&<button type="button" className="danger" disabled={busy} onClick={()=>del(!deleting)}>{deleting?'Keep record':'Delete'}</button>}<button className="primary" formNoValidate={deleting} disabled={busy}>{busy?'Saving…':deleting?'Confirm deletion':editing?'Save template':k==='Restore'?'Replace data':k==='Preset'?'Apply allocation':id&&k==='Skip'?'Close':'Save'}</button></footer>
  </form></dialog>
 }

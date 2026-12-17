@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import {it,expect} from 'vitest'
-import {goalPlan,spending,recentDefaults,blank,stamp,today,advance,evaluate,report,split,cents,csv,type Entry,type Bill} from './model'
+import {expenseCategory,FundingShortfall,goalPlan,spending,recentDefaults,blank,stamp,today,advance,evaluate,report,split,cents,csv,type Entry,type Bill} from './model'
 import {commit,read,demoBook} from './store'
 const date=today(),base=()=>({...stamp(),date,notes:''})
 const income=(amount:number,payment='')=>({...base(),kind:'Income',amount,payment,project:'',client:'',source:'Job'} as const)
@@ -120,6 +120,7 @@ it('rejects invalid links and thresholds and retains earned designs after thresh
 it('migrates v1 without changing the ledger or settings',()=>{
  const s=demoBook()
  const legacy=JSON.parse(JSON.stringify(s))
+ delete legacy.corporateActions
  delete legacy.groups
  delete legacy.watchlist
  delete legacy.checkins
@@ -210,6 +211,7 @@ it('matches whole tags and posts linked refunds to their own month without chang
 })
 it('upgrades v2 with no opt-in and validates v3 backup preferences',()=>{
  const legacy=JSON.parse(JSON.stringify(demoBook()))
+ delete legacy.corporateActions
  delete legacy.groups
  delete legacy.watchlist
  delete legacy.checkins
@@ -268,6 +270,7 @@ it('transfers and designates once, protecting shared envelopes through archive a
 it('migrates v3 silently and retains unique awards and selected designs after withdrawals',()=>{
  const legacy=JSON.parse(JSON.stringify(evaluate(demoBook()).s))
  legacy.version=3
+ delete legacy.corporateActions
  delete legacy.groups
  delete legacy.watchlist
  delete legacy.checkins
@@ -285,4 +288,20 @@ it('migrates v3 silently and retains unique awards and selected designs after wi
  expect(restored.achievements).toEqual(['first-allocation','first-goal','first-backup'])
  expect(()=>evaluate({...earned,achievements:['first-goal','first-goal']})).toThrow()
  expect(()=>evaluate({...earned,achievements:['first-trade']})).toThrow()
+})
+
+it('records uncategorized spending and keeps envelope movements out of cash flow',()=>{
+ const s=blank(),account=s.accounts[0].id
+ s.entries.push(opening(1000),income(2000),
+  {...base(),kind:'Move',amount:900,from:'',to:account},
+  {...base(),kind:'Expense',amount:700,category:expenseCategory('  '),account,project:'',bill:'',due:''})
+ const m=evaluate(s)
+ expect(m.total).toBe(2300)
+ expect(m.free[account]).toBe(200)
+ expect(report(s,s.entries)).toMatchObject({income:2000,expenses:700,net:1300})
+ expect(m.s.entries.at(-1)).toMatchObject({category:'Uncategorized'})
+ expect(expenseCategory('  Groceries  ')).toBe('Groceries')
+ s.entries.push({...base(),kind:'Expense',amount:201,category:'Groceries',account,project:'',bill:'',due:''})
+ expect(()=>evaluate(s)).toThrow(FundingShortfall)
+ expect(()=>evaluate(s)).toThrow(/Car and transportation short by \$0.01/)
 })

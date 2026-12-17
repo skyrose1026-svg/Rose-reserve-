@@ -46,3 +46,11 @@ See PROVIDER-AUDIT.md for official sources and capability limits. No existing re
 Dividend entry and performance analysis are incomplete and must remain unavailable in the UI and in imported backups. The current schema draft recognizes Dividend records but the end-to-end edit/delete/report flow is unfinished. Validation now rejects such records until that workflow is complete. No historical price or benchmark series exists. Do not show historical valuation or returns. Existing manual prices support current valuation only. Corporate actions cannot be processed.
 
 Return policy proposed for a future implementation: securities-only boundary; time-weighted return; dated external contributions treated as flows; transaction fees included in purchase cost and sale proceeds; dividends counted net of withholding; withholding reduces return; use unadjusted prices when dividends are separate. Adjusted-price series must not be combined with separate dividends. Historical prices, dated holdings, cash-flow timing and compatible benchmark data are prerequisites before returns can be calculated.
+
+## Product simplification phase
+
+Overview focuses on recorded cash and the transaction workflow. Planning contains envelopes, goals, spending trackers, bills and reviews. Business contains projects and expected payments. Portfolio contains manual securities, holdings and trades. The existing book and revision checks remain the source of truth. Legacy watchlists, journals, designs, achievements and check-ins remain in the JSON book. Exporting JSON does not write a new revision.
+
+Ordinary expense entry defaults to Unallocated and saves blank categories as Uncategorized. Envelope shortfalls still require an explicit correction. Movement between envelopes does not change total cash. Fund preview uses the same submitted values as Save.
+
+Version 5 books migrate through version 6 before adding the version 7 corporate-actions list. Saved books containing unsupported dividends open in recovery, where the original book can be exported and a compatible backup can be restored. Recovery displays no computed balance for an unsupported book.

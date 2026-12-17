@@ -63,15 +63,24 @@ it('reconciles external contributions with cash and realizes average cost includ
  expect(closed.contributions).toBe(-3470)
 })
 it('migrates v5 in place by UUID and isolates group and journal changes from trades',()=>{
- const s=blank()
- holding(s,asset('ABC','1.5'),100)
- holding(s,asset('XYZ','2.25'),150)
- const legacy=JSON.parse(JSON.stringify(s))
- legacy.version=5
- delete legacy.watchlist
- delete legacy.groups
+ const account={...stamp(),name:'Cash',rate:10000,saving:false,archived:false}
+ const assets=[asset('ABC','1.5'),asset('XYZ','2.25')]
+ const entries=assets.map((a,i)=>({...stamp(),kind:'Holding' as const,asset:a.id,date,notes:'Opening position',quantity:'2',amount:100+50*i}))
+ const legacy={
+  version:5,name:'Existing personal book',setup:true,demo:false,theme:'dark',motion:false,month:date.slice(0,7),
+  design:1,thresholds:[0,10000,50000,100000,500000,1000000],unlocked:[true,true,false,false,false,false],
+  selected:'',accounts:[account],goals:[],projects:[],payments:[],bills:[],templates:[],trackers:[],
+  checkins:['2025-01-06'],achievements:['first-backup'],assets,entries
+ }
  const m=evaluate(legacy)
- expect(m.s.watchlist.map(w=>w.asset)).toEqual(s.assets.map(a=>a.id))
+ expect(m.s.watchlist.map(w=>w.asset)).toEqual(assets.map(a=>a.id))
+ expect(m.s.corporateActions).toEqual([])
+ expect(m.s.checkins).toEqual(legacy.checkins)
+ expect(m.s.achievements).toEqual(legacy.achievements)
+ expect(m.s.unlocked).toEqual(legacy.unlocked)
+ expect(m.s.accounts).toEqual(legacy.accounts)
+ expect(m.holdings[assets[0].id].basis.toNumber()).toBe(100)
+ expect(()=>evaluate({...legacy,corporateActions:null})).toThrow()
  const a=m.s.assets[0],group={...stamp(),name:'Review'}
  m.s.groups.push(group)
  m.s.watchlist[0].group=group.id
@@ -81,11 +90,11 @@ it('migrates v5 in place by UUID and isolates group and journal changes from tra
  expect(moved.watchlist[1]).toEqual({asset:a.id,group:'',status:'Watching'})
  moved.watchlist.pop()
  const restored=evaluate(JSON.parse(JSON.stringify(moved)))
- expect(restored.s.entries).toEqual(s.entries)
+ expect(restored.s.entries).toEqual(entries)
  expect(restored.s.assets[0].journal).toEqual(a.journal)
  expect(restored.balances).toEqual(m.balances)
  expect(restored.holdings).toEqual(m.holdings)
- expect(restored.priced).toBe(375)
+ expect(restored.priced).toBe(750)
 })
 it('checks journal text, precision, links, watchlist references and exchange identity',()=>{
  const s=blank(),a=asset('ABC')

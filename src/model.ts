@@ -117,6 +117,9 @@ export function amount(e:Entry){
 }
 export const manualPrice=(a:State['assets'][number])=>a.price?new Decimal(a.price):null
 export const position=()=>({qty:new Decimal(0),basis:new Decimal(0),realized:new Decimal(0),value:null as number|null})
+export const expenseCategory=(value:string)=>value.trim()||'Uncategorized'
+export class FundingShortfall extends Error {}
+export class UnsupportedDividend extends Error {}
 export const stats=()=>({income:0,expenses:0,returned:0,reversed:0,net:0,buys:0,sales:0,dividends:0})
 export const original=(s:State,e:Entry)=>e.kind==='Refund'?find(s.entries,e.original):e
 export function report(s:State,entries:Entry[]){
@@ -173,18 +176,18 @@ export function evaluate(data:unknown,pool?:string){
   check(!('checkins' in data),'Unexpected check-ins in version 4.')
   data={...data,version:5,checkins:[]}
  }
+ if(data && typeof data==='object' && 'version' in data && data.version===5){
+  check(!('groups' in data||'watchlist' in data)&&'assets' in data&&Array.isArray(data.assets),'Invalid version 5 watchlist.')
+  data={...data,version:6,groups:[],watchlist:data.assets.map(a=>({asset:a?.id,group:'',status:'Watching'}))}
+ }
  if(data && typeof data==='object' && 'version' in data && data.version===6){
   check(!('corporateActions' in data),'Unexpected investment events in version 6.')
   data={...data,version:7,corporateActions:[]}
  }
- if(data && typeof data==='object' && 'version' in data && data.version===5){
-  check(!('groups' in data||'watchlist' in data)&&'assets' in data&&Array.isArray(data.assets),'Invalid version 5 watchlist.')
-  data={...data,version:7,groups:[],watchlist:data.assets.map(a=>({asset:a?.id,group:'',status:'Watching'}))}
- }
  const parsed=schema.safeParse(data)
  if(!parsed.success){const issue=parsed.error.issues[0];throw Error(issue.path.join(' → ')+' · '+issue.message)}
  const s=parsed.data
- check(!s.entries.some(e=>e.kind==='Dividend'),'Dividend records are temporarily unavailable until the complete dividend workflow is implemented. Existing records are preserved.')
+ if(s.entries.some(e=>e.kind==='Dividend'))throw new UnsupportedDividend('This book contains dividend records that this version cannot process. Export the original book to preserve those records, or restore a compatible backup.')
  const ids=new Set<string>()
  function unique(k:string){check(!ids.has(k),'Duplicate ID, symbol, allocation or bill occurrence.');ids.add(k)}
  for(const list of [s.entries,s.accounts,s.goals,s.bills,s.projects,s.assets,s.payments,s.templates,s.trackers,s.groups])for(const a of list)unique(a.id)
@@ -269,10 +272,13 @@ export function evaluate(data:unknown,pool?:string){
  for(const a of s.assets){const h=holdings[a.id],p=manualPrice(a);if(p){h.value=cash.parse(p.mul(h.qty).mul(100).round().toNumber());priced+=h.value;check(priced<=limit,'Valuation exceeds supported limits.')}}
  Object.assign(free,balances)
  const total=Object.values(balances).reduce((a,b)=>a+b,0)
- check(total>=0,'Cash short by '+usd(-total)+'. Record missing cash first or reduce the amount. Borrowing and overdrafts are not modeled.')
- for(const g of s.goals){check(funded[g.id]>=0,g.name+' short by '+usd(-funded[g.id])+'. Add goal funding or reduce withdrawals.');free[g.account]-=funded[g.id]}
+ if(total<0){
+  const short=Object.entries(balances).filter(([,n])=>n<0).map(([key,n])=>accountName(s,key)+' short by '+usd(-n)).join(', ')
+  throw new FundingShortfall('Cash short by '+usd(-total)+'. '+short+'. Record missing opening cash if applicable, or reduce the amount.')
+ }
+ for(const g of s.goals){if(funded[g.id]<0)throw new FundingShortfall(g.name+' designation in '+accountName(s,g.account)+' short by '+usd(-funded[g.id])+'. Add goal funding or reduce withdrawals.');free[g.account]-=funded[g.id]}
  for(const [k,n] of Object.entries(free)){
- check(n>=0,accountName(s,k)+' short by '+usd(-n)+'. Add a correction below or adjust the entry.')
+ if(n<0)throw new FundingShortfall(accountName(s,k)+' short by '+usd(-n)+'. Resolve funding or adjust the amount.')
  if(k&&find(s.accounts,k).archived)check(!n,'Move '+usd(n)+' out before archiving.')
  }
  const corporate=new Set(s.corporateActions.map(a=>a.asset))

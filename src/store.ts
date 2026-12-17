@@ -1,5 +1,5 @@
 import {openDB} from 'idb'
-import {evaluate,check,blank,type State,stamp,today,split} from './model'
+import {evaluate,check,UnsupportedDividend,blank,type State,stamp,today,split} from './model'
 const db=()=>openDB('rose-reserve',1,{upgrade(d){d.createObjectStore('books')}})
 export function demoBook(){
  const s=blank(),date=today(),notes=''
@@ -11,6 +11,9 @@ export function demoBook(){
  s.bills.push({...stamp(),name:'Phone plan',category:'Phone',paused:false,frequency:'monthly',date,amount:4500})
  return s
 }
+export class BookRecovery extends Error {
+ constructor(message:string,readonly raw:unknown,readonly rev:number){super(message)}
+}
 export async function read(demo:boolean){
  const d=await db(),key=Number(demo)
  try{
@@ -18,7 +21,13 @@ export async function read(demo:boolean){
  let row=await tx.store.get(key)
  if(!row){row={rev:0,s:evaluate(demo?demoBook():blank()).s};await tx.store.put(row,key)}
  await tx.done
- const s=evaluate(row.s).s;check(s.demo===demo,'Wrong book.')
+ let s:State
+ try{s=evaluate(row.s).s}
+ catch(error){
+  if(!(error instanceof UnsupportedDividend))throw error
+  throw new BookRecovery(error.message,row.s,row.rev)
+ }
+ check(s.demo===demo,'Wrong book.')
  return {s,rev:row.rev as number}
  }finally{d.close()}
 }
