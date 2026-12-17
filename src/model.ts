@@ -96,6 +96,26 @@ export function split(s:State,n:number){
  items.slice().sort((a,b)=>b.rem-a.rem).slice(0,rest).forEach(a=>a.amount++)
  return items.map(({account,amount})=>({account,amount}))
 }
+export function splitWithInvestment(s:State,total:number,investment:number){
+ check(investment<=total,'Investment funding cannot exceed the allocation amount.')
+ const active=s.accounts.filter(a=>!a.archived)
+ const investmentAccounts=active.filter(a=>a.purpose==='investment')
+ const otherAccounts=active.filter(a=>a.purpose!=='investment')
+ const distribute=(accounts:typeof active,n:number)=>{
+  const weight=accounts.reduce((sum,a)=>sum+a.rate,0)
+  check(!n||weight>0,'Set allocation percentages for every group receiving funds.')
+  const items=accounts.map((a,index)=>{
+   const amount=weight?Math.floor(n/weight)*a.rate+Math.floor(n%weight*a.rate/weight):0
+   return {account:a.id,amount,rem:weight?n%weight*a.rate%weight:0,index}
+  })
+  const rest=n-items.reduce((sum,item)=>sum+item.amount,0)
+  items.slice().sort((a,b)=>b.rem-a.rem||a.index-b.index).slice(0,rest).forEach(item=>item.amount++)
+  return items.map(({account,amount})=>({account,amount}))
+ }
+ const parts=[...distribute(investmentAccounts,investment),...distribute(otherAccounts,total-investment)]
+ const byAccount=new Map(parts.map(part=>[part.account,part.amount]))
+ return active.map(account=>({account:account.id,amount:byAccount.get(account.id)??0}))
+}
 export const annualEquivalent=(b:Bill)=>b.amount*({weekly:52,monthly:12,yearly:1}[b.frequency])
 export const occurrenceId=(bill:string,due:string)=>bill+due
 export function advance(b:Bill,d:string){

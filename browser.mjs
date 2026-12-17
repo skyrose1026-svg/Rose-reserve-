@@ -291,7 +291,18 @@ await click('Planning')
 await click('Choose envelopes')
 await p.getByLabel('Include Car and transportation in Ready to Spend').check()
 await save()
+await click('Edit envelopes')
+await p.getByLabel('Rose Ridge purpose').selectOption('investment')
+await save()
 await click('Apply budget preset')
+const allocationAmount=Number(await p.locator('dialog [name=amount]').inputValue())*100
+const investmentRate=original.accounts.find(a=>a.name==='Rose Ridge').rate
+const investmentDefault=Number(await p.locator('dialog [name=investmentAmount]').inputValue())*100
+assert.ok(Math.abs(investmentDefault-allocationAmount*investmentRate/10000)<1)
+await fill('investmentAmount','50')
+const investmentChange=p.locator('dialog .inset .balance').filter({hasText:'Rose Ridge'})
+await investmentChange.waitFor()
+assert.match(await investmentChange.innerText(),/\$0\.00\s*→\s*\$50\.00/)
 await save('Apply allocation')
 await click('Overview')
 await p.setViewportSize({width:320,height:800})

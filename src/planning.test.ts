@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import {expect,it} from 'vitest'
-import {blank,evaluate,expenseCategory,stamp,split,today,validatePlanningChange,type Entry} from './model'
+import {blank,evaluate,expenseCategory,stamp,split,splitWithInvestment,today,validatePlanningChange,type Entry} from './model'
 import {commit,read} from './store'
 
 const base=()=>({...stamp(),date:today(),notes:''})
@@ -14,6 +14,21 @@ function allocatedBook(){
   {...base(),kind:'Preset',amount:10000,receipt:'',parts:split(s,10000)})
  return s
 }
+
+it('allocates a chosen investment amount and proportionally redistributes the rest',()=>{
+ const s=blank(),investment=s.accounts[2]
+ investment.purpose='investment'
+ const parts=splitWithInvestment(s,10000,3333)
+ expect(parts).toEqual([
+  {account:s.accounts[0].id,amount:2667},
+  {account:s.accounts[1].id,amount:1778},
+  {account:investment.id,amount:3333},
+  {account:s.accounts[3].id,amount:1333},
+  {account:s.accounts[4].id,amount:889}
+ ])
+ expect(parts.reduce((sum,part)=>sum+part.amount,0)).toBe(10000)
+ expect(()=>splitWithInvestment(s,100,101)).toThrow(/cannot exceed/)
+})
 
 it('tracks unassigned expenses without spending from named envelopes or releasing goal funds',()=>{
  const s=allocatedBook()

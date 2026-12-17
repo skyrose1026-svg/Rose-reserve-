@@ -2,6 +2,7 @@ import {useState,useRef,useLayoutEffect,type ReactNode} from 'react'
 import {portfolio} from './portfolio'
 import {X,Plus,ArrowUp,ArrowDown} from 'lucide-react'
 import {type Entry,type State,stamp,today,cents,usd,check,find,split,evaluate,validatePlanningChange,expenseCategory,FundingShortfall,eligible,accountName,ticker,recentDefaults} from './model'
+import {splitWithInvestment} from './model'
 export type Section='trackers'|'accounts'|'projects'|'payments'|'assets'|'goals'|'bills'|'entries'
 export type Action=Entry['kind']|Exclude<Section,'entries'>|'Setup'|'Preferences'|'Restore'
 export type Request={action:Action,id?:string,link?:string,data?:State,editingTemplate?:boolean,templateId?:string,due?:string}
@@ -53,6 +54,10 @@ export function Dialog({book,request,close,save,loadTemplate,backup,restoreFocus
  const source=k==='Refund'?find(s.entries,String(values.original||link)):null
  const unallocated=Math.max(0,m.free[''])
  const allocationDefault=receipt?Math.min(unallocated,(find(s.entries,receipt) as {amount:number}).amount):unallocated
+ const investmentEnvelopes=s.accounts.filter(a=>!a.archived&&a.purpose==='investment')
+ const investmentDefault=old&&'kind'in old&&old.kind==='Preset'
+  ?old.parts.filter(part=>investmentEnvelopes.some(a=>a.id===part.account)).reduce((sum,part)=>sum+part.amount,0)
+  :split(s,allocationDefault).filter(part=>investmentEnvelopes.some(a=>a.id===part.account)).reduce((sum,part)=>sum+part.amount,0)
  const amt=field(k==='Holding'?'Total cost basis ($)':'Amount ($)','amount','cash',payment?num(m.left[payment.id]):bill?num(bill.amount):k==='Preset'?num(allocationDefault):'')
  const date=field(k==='Income'?'Date received':k==='Expense'?'Date paid':'Date','date','date',localDate,false,{max:today()})
  const config=k==='accounts'
@@ -120,7 +125,9 @@ export function Dialog({book,request,close,save,loadTemplate,backup,restoreFocus
  </>;break}
  case 'Refund':body=select(source?.kind==='Income'?'Reverse from':'Return to','account',pools,'',true);break
  case 'Move':body=<>{select('From','from',pools,'',true)}{select('To','to',pools,link,true)}</>;break
- case 'Preset':body=<small>{m.planningShortfall?'Resolve the Unallocated shortfall before adding an allocation.':<>Distribute {usd(unallocated)} available in Unallocated using your current percentages.</>}</small>;break
+ case 'Preset':body=<>{investmentEnvelopes.length>0&&<>{field('Investment funding ($)','investmentAmount','cash',num(investmentDefault),true)}
+ <small>This allocates cash to investment funding envelopes; it does not place a trade. The remainder follows current percentages for all other active envelopes.</small></>}
+ <small>{m.planningShortfall?'Resolve the Unallocated shortfall before adding an allocation.':<>Distribute {usd(unallocated)} available in Unallocated. Investment funding is set separately; other envelopes follow their current percentages.</>}</small></>;break
  case 'goals':body=<>{goalFields}{id&&<small>Changing the target or deadline leaves existing funding in place.</small>}</>;break
  case 'Fund':case 'Release':{
  const g=find(s.goals,String(values.goal||link))
@@ -180,7 +187,13 @@ export function Dialog({book,request,close,save,loadTemplate,backup,restoreFocus
  case 'Refund':record({...common,kind:k,amount:money('amount'),account:v('account'),original:source!.id});break
  case 'Opening':record({...common,kind:k,amount:money('amount')});break
  case 'Move':record({...common,kind:k,amount:money('amount'),from:v('from'),to:v('to')});break
- case 'Preset':record({...common,kind:k,amount:money('amount'),parts:old&&'kind'in old&&old.kind==='Preset'&&old.amount===money('amount')?old.parts:split(s,money('amount')),receipt});break
+ case 'Preset':{
+ const amount=money('amount'),investment=investmentEnvelopes.length?money('investmentAmount',true):0
+ if(investment>amount)throw new FieldIssue('investmentAmount','Investment funding cannot exceed the allocation amount.')
+ const keepParts=old&&'kind'in old&&old.kind==='Preset'&&old.amount===amount&&
+  old.parts.filter(part=>investmentEnvelopes.some(a=>a.id===part.account)).reduce((sum,part)=>sum+part.amount,0)===investment
+ record({...common,kind:k,amount,parts:keepParts?old.parts:investmentEnvelopes.length?splitWithInvestment(s,amount,investment):split(s,amount),receipt})
+ break}
  case 'Fund':check(id||!find(s.goals,link).archived,'Unarchive this goal before funding.');record({...common,kind:k,amount:money('amount'),goal:String(values.goal||link),from:v('from')});break
  case 'Release':record({...common,kind:k,amount:money('amount'),goal:String(values.goal||link)});break
  case 'Skip':record({...common,date:today(),kind:k,bill:link,due:m.due(find(s.bills,link))});break
