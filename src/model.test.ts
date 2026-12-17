@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import {it,expect} from 'vitest'
-import {blank,stamp,today,advance,evaluate,report,split,cents,csv,type Entry,type Bill} from './model'
+import {goalPlan,spending,recentDefaults,blank,stamp,today,advance,evaluate,report,split,cents,csv,type Entry,type Bill} from './model'
 import {commit,read,demoBook} from './store'
 const date=today(),base=()=>({...stamp(),date,notes:''})
 const income=(amount:number,payment='')=>({...base(),kind:'Income',amount,payment,project:'',client:'',source:'Job'} as const)
@@ -76,7 +76,7 @@ it('protects committed data against malformed restore, concurrent and failed wri
  s.entries.push(opening(500))
  await commit(s,rev)
  await expect(commit({...s,entries:[]},rev)).rejects.toThrow(/another tab/)
- await expect(commit({...s,version:2} as unknown as typeof s,rev+1)).rejects.toThrow()
+ await expect(commit({...s,version:99} as unknown as typeof s,rev+1)).rejects.toThrow()
  const saved=IDBObjectStore.prototype.put
  IDBObjectStore.prototype.put=()=>{throw Error('Quota exhausted')}
  s.entries.push(income(30))
@@ -116,4 +116,173 @@ it('rejects invalid links and thresholds and retains earned designs after thresh
  expect(()=>evaluate(lowered)).toThrow(/milestone/)
  s.entries.push(income(25,crypto.randomUUID()))
  expect(()=>evaluate(s)).toThrow(/Missing linked/)
+})
+it('migrates v1 without changing the ledger or settings',()=>{
+ const s=demoBook()
+ const legacy=JSON.parse(JSON.stringify(s))
+ delete legacy.groups
+ delete legacy.watchlist
+ delete legacy.checkins
+ delete legacy.achievements
+ delete legacy.trackers
+ delete legacy.templates
+ legacy.version=1
+ expect(evaluate(legacy).s).toEqual(evaluate(s).s)
+ expect(legacy.version).toBe(1)
+ expect(()=>evaluate({...legacy,version:2})).toThrow()
+})
+it('checks template links, IDs and cents without affecting balances',()=>{
+ const s=blank()
+ const t={...stamp(),kind:'Expense' as const,category:'Food',name:'Lunch',amount:100,merchant:'Cafe',tags:'',notes:'',account:s.accounts[0].id,project:'',archived:false}
+ s.templates.push(t)
+ const restored=evaluate(JSON.parse(JSON.stringify(s)))
+ expect(restored.s.templates).toEqual([t])
+ expect(restored.total).toBe(0)
+ for(const change of [{account:stamp().id},{project:stamp().id},{id:s.accounts[0].id},{amount:1.5}]){
+  expect(()=>evaluate({...s,templates:[{...t,...change}]})).toThrow()
+ }
+ s.accounts[1].rate+=s.accounts[0].rate
+ Object.assign(s.accounts[0],{archived:true,rate:0})
+ expect(()=>evaluate(s)).toThrow(/Lunch/)
+ t.archived=true
+ expect(evaluate(s).total).toBe(0)
+})
+it('keeps recent defaults independent of template entries and archived pools',()=>{
+ const s=blank()
+ s.entries.push({...base(),kind:'Expense',account:s.accounts[0].id,category:'Food',amount:123,bill:'',due:'',project:''},income(10),{...income(5),source:'Template',templated:true})
+ s.accounts[0].archived=true
+ expect(recentDefaults(s,'Expense')).toEqual({category:'Food',account:''})
+ expect(recentDefaults(s,'Income')).toEqual({source:'Job'})
+})
+it('commits one copy of simultaneous identical submissions',async()=>{
+ const {s,rev}=await read(false)
+ const e=income(123)
+ s.entries.push(e)
+ const writes=await Promise.allSettled([commit(s,rev),commit(s,rev)])
+ expect(writes.filter(w=>w.status==='fulfilled')).toHaveLength(1)
+ expect((await read(false)).s.entries.filter(x=>x.id===e.id)).toHaveLength(1)
+})
+it('reconciles pool activity, savings designations and selected spending across months',()=>{
+ const s=demoBook()
+ const [car,savings,bills,investment,personal]=s.accounts
+ for(const a of s.accounts)a.ready=true
+ bills.purpose='bills'
+ investment.purpose='investment'
+ const before=evaluate(s)
+ expect(before.ready).toBe(120000+40000-6350)
+ expect(before.included.map(a=>a.id)).toEqual([car.id,personal.id])
+ expect(before.designated).toBe(68000)
+ expect(before.savings).toBe(80000)
+ expect(before.total).toBe(420000-6350)
+ expect(Object.values(before.free).reduce((n,v)=>n+v,0)+before.designated).toBe(before.total)
+ for(const [pool,n] of Object.entries(before.balances)){
+  const {changes}=evaluate(s,pool)
+  expect([...changes.values()].reduce((a,b)=>a+b,0)).toBe(n)
+ }
+ s.entries.push({...base(),kind:'Expense',category:'Fuel',account:car.id,project:'',bill:'',due:'',amount:109})
+ s.month='2001-01'
+ expect(evaluate(s).ready).toBe(before.ready-109)
+ expect(evaluate(s).total).toBe(before.total-109)
+ s.entries.push({...base(),kind:'Move',from:personal.id,to:'',amount:before.free[personal.id]})
+ car.rate+=personal.rate
+ Object.assign(personal,{archived:true,rate:0})
+ expect(evaluate(s).included.map(a=>a.id)).toEqual([car.id])
+ expect(evaluate(s).ready).toBe(119891)
+ expect(s.accounts[1].saving).toBe(true)
+ expect(savings.ready).toBe(true)
+})
+it('matches whole tags and posts linked refunds to their own month without changing the ledger',()=>{
+ const s=blank(),o={...base(),date:'2020-01-02',kind:'Expense' as const,category:'Meals',merchant:'Cafe',tags:'work, Food,food',account:'',project:'',bill:'',due:'',amount:525}
+ s.entries.push({...opening(600),date:'2020-01-01'},o,...['2020-01-03','2020-02-01'].map(date=>({...base(),date,kind:'Refund' as const,original:o.id,account:'',amount:100})))
+ const before=evaluate(s)
+ const t={...stamp(),field:'Tag' as const,name:'food',threshold:300}
+ s.trackers.push(t)
+ s.month='2020-01'
+ expect(spending(s,t)).toMatchObject({gross:525,refunds:100,net:425,excess:125,percent:142})
+ expect(spending(s,{...t,name:'foo'}).gross).toBe(0)
+ expect(spending(s,{...t,threshold:0}).percent).toBeNull()
+ expect(spending(s,{...t,threshold:undefined}).percent).toBeNull()
+ s.month='2020-02'
+ for(const filter of [t,{...t,field:'Merchant' as const,name:'cafe'},{...t,field:'Category' as const,name:'MEALS'}])
+  expect(spending(s,filter)).toMatchObject({gross:0,refunds:100,net:-100,excess:0})
+ expect(s.entries).toEqual(before.s.entries)
+ expect(evaluate(s).balances).toEqual(before.balances)
+})
+it('upgrades v2 with no opt-in and validates v3 backup preferences',()=>{
+ const legacy=JSON.parse(JSON.stringify(demoBook()))
+ delete legacy.groups
+ delete legacy.watchlist
+ delete legacy.checkins
+ delete legacy.achievements
+ delete legacy.trackers
+ legacy.version=2
+ const {s,ready}=evaluate(legacy)
+ expect(ready).toBe(0)
+ expect(s.entries).toEqual(legacy.entries)
+ s.accounts[0].ready=true
+ s.accounts[2].purpose='investment'
+ const t={...stamp(),field:'Merchant' as const,name:'Cafe',threshold:500}
+ s.trackers.push(t)
+ expect(evaluate(JSON.parse(JSON.stringify(s))).s).toEqual(s)
+ for(const change of [{id:s.accounts[0].id},{threshold:-1},{threshold:1.5},{field:'Stock'},{name:' '}])
+  expect(()=>evaluate({...s,trackers:[{...t,...change}]})).toThrow()
+ expect(()=>evaluate({...s,accounts:[{...s.accounts[0],ready:'yes'},...s.accounts.slice(1)]})).toThrow()
+})
+it('plans inclusive local months, exact deadline boundaries and overfunding',()=>{
+ const plan=(date:string,n=0)=>goalPlan({date,target:1001},n,'2024-12-31')
+ expect(plan('2025-02-01')).toMatchObject({months:3,pace:334,remaining:1001})
+ expect(plan('2025-01-01',1)).toMatchObject({months:2,pace:500})
+ expect(goalPlan({date:'2024-02-29',target:151},51,'2024-02-01')).toMatchObject({months:1,pace:100})
+ expect(plan('2024-12-31')).toMatchObject({status:'today',pace:null})
+ expect(plan('2024-12-30')).toMatchObject({status:'overdue',pace:null})
+ expect(plan('')).toMatchObject({status:'open',pace:null})
+ expect(plan('2024-12-30',2002)).toMatchObject({status:'complete',over:1001,remaining:0,fill:1,percent:200,pace:null})
+ const s=demoBook()
+ s.goals[0].target=0
+ expect(()=>evaluate(s)).toThrow()
+})
+it('transfers and designates once, protecting shared envelopes through archive and release',()=>{
+ const s=demoBook(),g=s.goals[0],other={...g,...stamp()}
+ s.goals.push(other)
+ const before=evaluate(s)
+ s.entries.push({...base(),kind:'Fund',from:'',amount:10000,goal:other.id})
+ const moved=evaluate(s)
+ expect(moved.total).toBe(before.total)
+ expect(moved.savings).toBe(before.savings+10000)
+ expect(moved.free['']).toBe(before.free['']-10000)
+ expect(moved.free[g.account]).toBe(before.free[g.account])
+ s.entries.push({...base(),kind:'Fund',from:g.account,amount:12000,goal:other.id})
+ expect(evaluate(s).savings).toBe(moved.savings)
+ g.archived=true
+ expect(evaluate(s).selectedGoal).toBeUndefined()
+ expect(evaluate(s).free[g.account]).toBe(0)
+ s.selected=stamp().id
+ expect(evaluate(s).selectedGoal).toBeUndefined()
+ s.entries.push({...base(),kind:'Fund',from:g.account,amount:1,goal:other.id})
+ expect(()=>evaluate(s)).toThrow(/short/)
+ s.entries.push({...base(),kind:'Release',amount:1,goal:g.id})
+ expect(evaluate(s).free[g.account]).toBe(0)
+ s.entries.push({...base(),kind:'Release',amount:68000,goal:g.id})
+ expect(()=>evaluate(s)).toThrow(/short/)
+})
+it('migrates v3 silently and retains unique awards and selected designs after withdrawals',()=>{
+ const legacy=JSON.parse(JSON.stringify(evaluate(demoBook()).s))
+ legacy.version=3
+ delete legacy.groups
+ delete legacy.watchlist
+ delete legacy.checkins
+ delete legacy.achievements
+ legacy.design=2
+ const {s}=evaluate(legacy)
+ expect(s.achievements).toEqual(['first-allocation'])
+ s.goals[0].target=68000
+ const earned=evaluate(s).s
+ earned.entries.push({...base(),kind:'Release',goal:s.goals[0].id,amount:1000})
+ earned.achievements.push('first-backup')
+ const restored=evaluate(JSON.parse(JSON.stringify(earned))).s
+ expect(restored.design).toBe(2)
+ expect(restored.unlocked).toEqual(legacy.unlocked)
+ expect(restored.achievements).toEqual(['first-allocation','first-goal','first-backup'])
+ expect(()=>evaluate({...earned,achievements:['first-goal','first-goal']})).toThrow()
+ expect(()=>evaluate({...earned,achievements:['first-trade']})).toThrow()
 })
